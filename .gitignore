@@ -1,0 +1,16 @@
+# Real documents and anything derived from real banks. Never commit these.
+data/private/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Local settings and secrets
+.env
+.streamlit/secrets.toml
+.DS_Store
