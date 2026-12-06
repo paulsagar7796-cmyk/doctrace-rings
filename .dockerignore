@@ -1,0 +1,12 @@
+data/
+.venv/
+bench/out/
+.git/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+strategy.md
+human.md
+research_notes/
+reports/
+experiments/
