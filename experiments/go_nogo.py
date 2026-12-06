@@ -116,6 +116,35 @@ def load_passwords(data_dir: Path) -> list[str]:
     return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
 
 
+SCRAMBLED = "<scrambled>"
+
+
+def readable(value: str) -> str:
+    """Return the text, or SCRAMBLED if it is mostly non-ASCII bytes.
+
+    Some banks write a short binary value into the producer field that differs
+    in every file, so comparing the characters would flag their own genuine
+    statements. We compare the field's kind (scrambled or readable) instead.
+    """
+    value = value.strip()
+    if not value:
+        return value
+    plain = sum(32 <= ord(ch) < 127 for ch in value)
+    return value if plain / len(value) >= 0.5 else SCRAMBLED
+
+
+VERSION = re.compile(r"\s*(version\s*)?v?\d+(\.\d+)*([-.][0-9a-f]{6,})?", re.IGNORECASE)
+
+
+def tool_name(value: str) -> str:
+    """Drop version numbers, so a bank's routine software update still matches.
+
+    Example: "ReportWriter Library version 4.1.2-ab12cd34" -> "ReportWriter Library".
+    """
+    value = readable(value)
+    return value if value == SCRAMBLED else VERSION.sub("", value).strip()
+
+
 def read_doc(path: Path, set_name: str, bank: str, passwords: list[str]) -> Doc:
     doc = Doc(path, set_name, bank)
     raw = path.read_bytes()
@@ -135,8 +164,8 @@ def read_doc(path: Path, set_name: str, bank: str, passwords: list[str]) -> Doc:
             return doc
 
         meta = pdf.metadata or {}
-        doc.producer = (meta.get("producer") or "").strip()
-        doc.creator = (meta.get("creator") or "").strip()
+        doc.producer = tool_name(meta.get("producer") or "")
+        doc.creator = tool_name(meta.get("creator") or "")
         doc.version = (meta.get("format") or "").strip()
         created, modified = meta.get("creationDate") or "", meta.get("modDate") or ""
         doc.dates_differ = bool(created and modified and created != modified)
@@ -261,9 +290,12 @@ def main() -> None:
     false_alarms = sum(r.flagged for r in genuine)
 
     print("\nResults")
-    print(f"  Edited copies caught:            {pct(caught_edits, len(edited))}   pass mark: 90% or more")
-    print(f"  From-scratch fakes failing bank: {pct(caught_rebuilt, len(rebuilt))}   pass mark: 3 of 5 (60%) or more")
-    print(f"  Genuine files wrongly flagged:   {pct(false_alarms, len(genuine))}   pass mark: 1 in 10 (10%) or fewer")
+    print(f"  Edited copies caught:            {pct(caught_edits, len(edited))}"
+          "   pass mark: 90% or more")
+    print(f"  From-scratch fakes failing bank: {pct(caught_rebuilt, len(rebuilt))}"
+          "   pass mark: 3 of 5 (60%) or more")
+    print(f"  Genuine files wrongly flagged:   {pct(false_alarms, len(genuine))}"
+          "   pass mark: 1 in 10 (10%) or fewer")
 
     # A removed password is an easy tell that judges may call trivial, so also
     # show what is caught without it.
@@ -272,8 +304,10 @@ def main() -> None:
         return bool(reasons) if bank_only else bool(reasons or r.edit_signs)
 
     print("  Without the password signal:")
-    print(f"    edited copies caught:          {pct(sum(caught_without_password(r, False) for r in edited), len(edited))}")
-    print(f"    from-scratch fakes caught:     {pct(sum(caught_without_password(r, True) for r in rebuilt), len(rebuilt))}")
+    edits_np = sum(caught_without_password(r, False) for r in edited)
+    fakes_np = sum(caught_without_password(r, True) for r in rebuilt)
+    print(f"    edited copies caught:          {pct(edits_np, len(edited))}")
+    print(f"    from-scratch fakes caught:     {pct(fakes_np, len(rebuilt))}")
 
     warnings = []
     if len(genuine) < 10 or len(genuine_by_bank) < 3:
