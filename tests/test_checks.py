@@ -97,3 +97,17 @@ def test_unreadable_never_crashes(docs):
     bad.write_bytes(b"%PDF-1.4 not really a pdf")
     rep = analyze(bad, docs["model"])
     assert rep.kind == "unreadable" and rep.findings
+
+
+def test_bank_name_matches_whole_words_only():
+    from doctrace.parse.pdf import ParsedDoc, Word
+    from doctrace.provenance.fingerprint import ProvenanceModel
+
+    model = ProvenanceModel({"xkb": {"display": "KNB", "ifsc_prefixes": []}})
+
+    def doc(text: str) -> ParsedDoc:
+        words = [Word(t, 0, None) for t in text.split()]
+        return ParsedDoc("x.pdf", b"", page_count=1, words=[words])
+
+    assert model.claimed_bank(doc("Statement from KNB Mumbai")) == "xkb"
+    assert model.claimed_bank(doc("Transfer ref XKNB0001234")) is None

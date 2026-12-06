@@ -140,7 +140,8 @@ class ProvenanceModel:
                 return key
         first_page = " ".join(w.text for w in pd.words[0]).lower() if pd.words else ""
         for key, bank in self.banks.items():
-            if bank["display"].lower() in first_page:
+            # whole words only: a short bank name can hide inside other words
+            if re.search(rf"\b{re.escape(bank['display'].lower())}\b", first_page):
                 return key
         return None
 
