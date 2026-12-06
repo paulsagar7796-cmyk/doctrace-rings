@@ -9,6 +9,7 @@ Demo data comes from fictional banks (python -m bench.generate --seed 7).
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
+from doctrace.export import STATUS_LABELS, status, summary_row, to_record  # noqa: E402
 from doctrace.money import format_inr  # noqa: E402
 from doctrace.parse.pdf import parse_pdf  # noqa: E402
 from doctrace.parse.statement import parse_statement  # noqa: E402
@@ -31,6 +33,11 @@ from doctrace.rings.graph import Application, build_graph, explain, score_cluste
 from doctrace.router import EXPLAIN, LABELS, RING_HOLD, route  # noqa: E402
 
 OUT = ROOT / "bench" / "out"
+# Fingerprints of real banks, made by `python -m bench.evaluate_private --save-model`.
+# Git-ignored; never published. Used only when present on this machine.
+PRIVATE_MODEL = ROOT / "data" / "private" / "model.json"
+ICONS = {"continue": "🟢", "aa_step_up": "🟠", "manual_review": "🔴", "hold": "🟣",
+         "locked": "🔒", "unreadable": "⚠️", "no_text": "⚪"}
 COLOURS = {"continue": "#2e7d32", "aa_step_up": "#b26a00", "manual_review": "#c62828",
            "hold": "#6a1b9a"}
 ORDER = {"hold": 0, "manual_review": 1, "aa_step_up": 2, "continue": 3}
@@ -49,8 +56,25 @@ st.set_page_config(page_title="DocTrace Rings", page_icon="🔎", layout="wide")
 # ---------------------------------------------------------------------------- data
 @st.cache_resource
 def load_model() -> ProvenanceModel | None:
-    path = OUT / "model.json"
-    return ProvenanceModel.load(path) if path.exists() else None
+    """Fictional-bank fingerprints, plus private real-bank ones if this machine has them."""
+    banks: dict = {}
+    for path in (OUT / "model.json", PRIVATE_MODEL):
+        if path.exists():
+            banks.update(ProvenanceModel.load(path).banks)
+    return ProvenanceModel(banks) if banks else None
+
+
+def demo_ready() -> bool:
+    if (OUT / "model.json").exists():
+        return True
+    st.warning("Demo data not found. Run `python -m bench.generate --seed 7` and "
+               "`python -m bench.evaluate`, then reload.")
+    return False
+
+
+def bank_names() -> dict[str, str]:
+    model = load_model()
+    return {k: b["display"] for k, b in model.banks.items()} if model else {}
 
 
 @st.cache_data
@@ -88,16 +112,19 @@ def render_page(data: bytes, password: str | None, page_no: int, boxes: list) ->
 
 
 # ---------------------------------------------------------------------------- views
-def show_report(rep: Report, data: bytes, password: str | None) -> None:
+def show_report(rep: Report, data: bytes, password: str | None, key: str) -> None:
     if rep.score is None:
         return
     c1, c2, c3, c4 = st.columns([2.2, 1, 1, 1])
     c1.markdown(f"**Suggested action**<br>{badge(rep.action)}", unsafe_allow_html=True)
     c2.metric("Risk", f"{rep.risk:.2f}")
-    c3.metric("Bank (from the document)", (load_model().banks.get(rep.bank, {}).get("display")
-                                          if rep.bank and load_model() else "unknown"))
+    c3.metric("Bank", bank_names().get(rep.bank or "", "not recognised"))
     c4.metric("Checked in", f"{rep.seconds:.2f}s")
     st.caption(EXPLAIN[rep.action] + " The reviewer decides; nothing is rejected automatically.")
+    if rep.kind == "statement" and rep.bank is None:
+        st.info("The bank wasn't recognised, so the check that the bank's own system made this "
+                "file was skipped. The other checks still ran. If you know the bank, choose it "
+                "above.")
 
     left, right = st.columns([1.05, 1])
     with left:
@@ -122,45 +149,110 @@ def show_report(rep: Report, data: bytes, password: str | None) -> None:
             default = marked[0] if marked else 0
             page_no = st.selectbox("Page", options, index=options.index(default),
                                    format_func=lambda p: f"Page {p + 1}"
-                                   + ("  ⚠️" if p in marked else ""))
+                                   + ("  ⚠️" if p in marked else ""), key=f"page_{key}")
             boxes = [f.bbox for f in rep.findings if f.bbox and f.page == page_no]
             st.image(render_page(data, password, page_no, boxes),
                      caption="Red boxes show where the evidence is.", width="stretch")
 
 
-def tab_document() -> None:
+def tab_upload() -> None:
     model = load_model()
-    st.markdown("Upload a bank statement or payslip PDF, or pick a sample from the fictional "
-                "benchmark. Files are processed **in memory on this machine**; nothing is sent "
-                "anywhere.")
-    mode = st.radio("Source", ["Sample (fictional bank)", "Upload a PDF"], horizontal=True)
-    data, name, password, pair = None, "", None, None
-    if mode.startswith("Sample"):
-        label = st.selectbox("Sample", list(SAMPLES))
-        set_name, kind = SAMPLES[label]
-        rows = [r for r in load_manifest() if r["set"] == set_name and r["split"] == "test"
-                and (kind is None or r["kind"] == kind) and r["bank"] in ("knb", "")]
-        row = rows[0]
-        data, name = (OUT / row["file"]).read_bytes(), row["file"]
-        if set_name.startswith("payslip"):
-            pair = parse_statement(parse_pdf(OUT / row["pair"]))
-        if set_name == "edited":
-            st.caption(f"Answer key (hidden from the checks): page {int(row['page']) + 1}, "
-                       f"{row['old']} → {row['new']}.")
-    else:
-        up = st.file_uploader("PDF", type=["pdf"])
-        password = st.text_input("Password (if the file is locked)", type="password") or None
-        statement_up = st.file_uploader("Optional: the applicant's bank statement, to check a "
-                                        "payslip against", type=["pdf"], key="pair")
-        if up is None:
-            return
-        data, name = up.getvalue(), up.name
-        if statement_up is not None:
-            pair = parse_statement(parse_pdf(statement_up.getvalue(),
-                                             [password] if password else []))
-    rep = analyze(data, model, passwords=[password] if password else [], statement=pair,
-                  name=name)
-    show_report(rep, data, password)
+    st.subheader("Upload bank statements")
+    st.markdown("Drop in one or more PDF bank statements; payslips work too. Each file gets a "
+                "suggested action, the reasons in plain English, and red boxes on the page "
+                "where the evidence is. Files are checked **in memory on this computer**: "
+                "nothing is sent over the internet or saved.")
+    files = st.file_uploader("Bank statement PDFs", type=["pdf"], accept_multiple_files=True)
+    c1, c2 = st.columns(2)
+    pw_text = c1.text_input(
+        "Password, if the PDFs are locked", type="password",
+        help="Banks often lock e-statements with a password. Separate several with commas.")
+    names = bank_names()
+    choice = c2.selectbox("Bank the applicant says it's from",
+                          ["Read it from the document", *names.values()],
+                          help="Used to compare the file with that bank's genuine statements.")
+    claimed = next((k for k, v in names.items() if v == choice), None)
+    if model is None:
+        st.caption("No bank fingerprints on this machine, so only the integrity checks run.")
+    if not files:
+        st.info("No file yet. To try it first, open the **Sample documents** tab.")
+        return
+
+    passwords = tuple(p.strip() for p in pw_text.split(",") if p.strip())
+    cache = st.session_state.setdefault("reports", {})
+    fresh: dict = {}
+
+    def check(data: bytes, name: str, pair=None, pair_id: str = "") -> Report:
+        key = (hashlib.sha1(data).hexdigest(), name, passwords, claimed, pair_id)
+        if key not in cache:
+            cache[key] = analyze(data, model, passwords=list(passwords), statement=pair,
+                                 name=name, bank=claimed)
+        fresh[key] = cache[key]
+        return cache[key]
+
+    with st.spinner(f"Checking {len(files)} file(s)..."):
+        reports = [check(f.getvalue(), f.name) for f in files]
+        # A payslip is checked against a bank statement uploaded with it.
+        statements = [r for r in reports if r.kind == "statement" and r.statement]
+        if statements:
+            pair = statements[0]
+            reports = [check(f.getvalue(), f.name, pair.statement, pair.name)
+                       if r.kind == "payslip" else r for f, r in zip(files, reports, strict=True)]
+    st.session_state["reports"] = fresh  # forget files that were removed
+
+    by_status = [status(r) for r in reports]
+    if any(s == "locked" for s in by_status):
+        st.warning("Some files are locked. Enter the password above to check them.")
+    if any(r.kind == "payslip" for r in reports) and statements:
+        st.caption(f"Payslips were checked against {statements[0].name}.")
+
+    rows = [summary_row(r, names) for r in reports]
+    for row, s in zip(rows, by_status, strict=True):
+        row["Suggested action"] = f"{ICONS[s]} {row['Suggested action']}"
+    df = pd.DataFrame(rows)
+    if len(reports) > 1:
+        cols = st.columns(4)
+        for col, key in zip(cols, ["hold", "manual_review", "aa_step_up", "continue"],
+                            strict=True):
+            col.metric(f"{ICONS[key]} {LABELS[key]}", by_status.count(key))
+    st.dataframe(df, hide_index=True, width="stretch",
+                 column_config={"Risk": st.column_config.ProgressColumn(
+                     "Risk", min_value=0.0, max_value=1.0, format="%.2f")})
+    st.download_button("Download summary (CSV)", df.to_csv(index=False).encode(),
+                       "doctrace_summary.csv", "text/csv")
+
+    st.divider()
+    order = sorted(range(len(reports)), key=lambda i: -reports[i].risk)
+    pick = st.selectbox("Open a file", order, format_func=lambda i: f"{rows[i]['File']}  ·  "
+                        f"{rows[i]['Suggested action']}")
+    rep = reports[pick]
+    s = status(rep)
+    if s in ("locked", "unreadable", "no_text"):
+        st.warning(f"{ICONS[s]} {STATUS_LABELS[s]}. " + rep.findings[0].message)
+        return
+    show_report(rep, rep.parsed.data, rep.parsed.password_used, f"upload_{pick}")
+    st.download_button("Download this file's findings (JSON)",
+                       json.dumps(to_record(rep, names), indent=2, ensure_ascii=False),
+                       f"{Path(rep.name).stem}_findings.json", "application/json")
+
+
+def tab_document() -> None:
+    if not demo_ready():
+        return
+    st.markdown("Documents from the fictional benchmark banks, with the answer key shown.")
+    label = st.selectbox("Sample", list(SAMPLES))
+    set_name, kind = SAMPLES[label]
+    rows = [r for r in load_manifest() if r["set"] == set_name and r["split"] == "test"
+            and (kind is None or r["kind"] == kind) and r["bank"] in ("knb", "")]
+    row = rows[0]
+    data = (OUT / row["file"]).read_bytes()
+    pair = parse_statement(parse_pdf(OUT / row["pair"])) if set_name.startswith("payslip") \
+        else None
+    if set_name == "edited":
+        st.caption(f"Answer key (hidden from the checks): page {int(row['page']) + 1}, "
+                   f"{row['old']} → {row['new']}.")
+    rep = analyze(data, load_model(), statement=pair, name=row["file"])
+    show_report(rep, data, None, "sample")
 
 
 def tab_rings() -> None:
@@ -275,16 +367,17 @@ st.title("🔎 DocTrace Rings")
 st.markdown("Forensics for PDF bank statements and payslips in Indian lending: **is the file "
             "edited, did the claimed bank really make it, and is it part of a ring?** "
             f"Amounts shown Indian-style, e.g. {format_inr(123456)}.")
-if load_model() is None:
-    st.error("Demo data not found. Run `python -m bench.generate --seed 7` and "
-             "`python -m bench.evaluate`, then reload.")
-    st.stop()
-t1, t2, t3, t4 = st.tabs(["Check a document", "Ring view", "Review queue", "Benchmark results"])
-with t1:
+tabs = st.tabs(["Upload statements", "Sample documents", "Ring view", "Review queue",
+               "Benchmark results"])
+with tabs[0]:
+    tab_upload()
+with tabs[1]:
     tab_document()
-with t2:
-    tab_rings()
-with t3:
-    tab_queue()
-with t4:
+with tabs[2]:
+    if demo_ready():
+        tab_rings()
+with tabs[3]:
+    if demo_ready():
+        tab_queue()
+with tabs[4]:
     tab_results()

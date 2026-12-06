@@ -41,8 +41,12 @@ class Report:
 
 def analyze(source: str | Path | bytes, model: ProvenanceModel | None = None,
             passwords: tuple[str, ...] | list[str] = (), statement: Statement | None = None,
-            name: str = "", use_provenance: bool = True) -> Report:
-    """Run every check that applies. `statement` lets a payslip be matched to a statement."""
+            name: str = "", use_provenance: bool = True, bank: str | None = None) -> Report:
+    """Run every check that applies.
+
+    `statement` lets a payslip be matched to a statement. `bank` is the bank the applicant
+    says the statement is from; without it the bank is read from the document.
+    """
     t0 = time.perf_counter()
     pd = parse_pdf(source, passwords, name=name)
     rep = Report(pd.name, "unreadable", pd)
@@ -68,7 +72,7 @@ def analyze(source: str | Path | bytes, model: ProvenanceModel | None = None,
             rep.findings += balance.run(rep.statement)
             rep.findings += formats.run(rep.statement)
             if model is not None and use_provenance:
-                rep.bank = model.claimed_bank(pd)
+                rep.bank = bank if bank in model.banks else model.claimed_bank(pd)
                 rep.findings += model.check(pd, rep.bank)
     rep.score = combine(rep.findings)
     rep.action = route(rep.risk)

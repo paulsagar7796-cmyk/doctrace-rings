@@ -145,7 +145,7 @@ All sample documents use fictional banks.
 
 Read these with care:
 - The set is small. On it, a simple metadata-only check does as well, and every catch came from file structure and provenance. The table reader doesn't yet read the three real banks' layouts reliably, so the running-balance check was skipped on all of them rather than guessed.
-- The first full run wrongly flagged 7 of 10 genuine statements. We fixed four general causes after seeing those results: white table cells mistaken for cover-ups, the word after an "IFSC" label read as a code, other banks' IFSC codes in transfer descriptions used to guess the bank, and a misread table layout reported as broken balances. Two earlier fixes to the first go/no-go script (scrambled producer values; ignoring software versions) were also made after seeing results. All six are logged.
+- The first full run wrongly flagged 7 of 10 genuine statements. We fixed four general causes after seeing those results: white table cells mistaken for cover-ups, the word after an "IFSC" label read as a code, other banks' IFSC codes in transfer descriptions used to guess the bank, and a misread table layout reported as broken balances. Two earlier fixes to the first go/no-go script (scrambled producer values; ignoring software versions) were also made after seeing results. All six are logged. A seventh, found later on the same data, made the bank-name fallback match whole words only (a short bank name was found inside another word); it doesn't change these numbers.
 
 ### Results on DocTrace-Bench (fictional banks, test split)
 
@@ -206,6 +206,16 @@ streamlit run app/streamlit_app.py    # reviewer app at http://localhost:8501
 pytest                                # unit tests
 ```
 
+### Checking your own statements in the app
+
+Open the **Upload statements** tab and drop in one or more PDFs: bank statements, payslips, or both.
+- Locked e-statements: type the password (several can be separated with commas).
+- Choose the bank the applicant says the statement is from, or let the app read it from the document.
+- Each file gets a suggested action and the reasons, with red boxes on the page where the evidence is. A payslip is checked against a bank statement uploaded with it.
+- Download a CSV summary of all files, or a JSON record of one file's findings for the case file.
+
+Files are checked in memory on your computer; nothing is sent over the internet or saved. Out of the box the app knows only the fictional banks, so for a real bank only the integrity checks run. To add your own real banks on your machine, put genuine statements in `data/private/genuine/<bank>/` and run `python -m bench.evaluate_private --save-model`. That writes `data/private/model.json`, which is git-ignored and should never be published.
+
 With Docker (builds the demo data inside the image):
 
 ```bash
@@ -217,6 +227,7 @@ On your own private documents (prints counts and check names only, never content
 
 ```bash
 python -m bench.evaluate_private      # reads data/private/{genuine,edited,rebuilt}/<bank>/*.pdf
+python -m bench.evaluate_private --save-model   # also saves real-bank fingerprints locally
 ```
 
 ## Repository layout

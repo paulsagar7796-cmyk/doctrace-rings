@@ -1,15 +1,19 @@
 """Run the full pipeline on the team's private documents in data/private/.
 
-    python -m bench.evaluate_private
+    python -m bench.evaluate_private               # print the results
+    python -m bench.evaluate_private --save-model  # also save data/private/model.json
+
 
 Prints counts and check names only: never document text, amounts, names or file
 names. Genuine files are scored leave-one-out: each one is compared with a model
 trained on the *other* genuine files of its bank. Nothing derived from real banks
-is written outside data/private/.
+is written outside data/private/. The saved model lets the reviewer app recognise the
+real banks on this machine only.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 from collections import Counter
 from pathlib import Path
@@ -17,8 +21,6 @@ from pathlib import Path
 from doctrace.parse.pdf import parse_pdf
 from doctrace.pipeline import analyze
 from doctrace.provenance.fingerprint import ProvenanceModel
-from doctrace.router import route
-from doctrace.score.combiner import combine
 
 DATA = Path("data/private")
 
@@ -35,6 +37,10 @@ def passwords() -> list[str]:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--save-model", action="store_true",
+                    help="save real-bank fingerprints to data/private/model.json")
+    args = ap.parse_args()
     pw = passwords()
     sets = {s: sorted((DATA / s).glob("*/*.pdf")) for s in ("genuine", "edited", "rebuilt")}
     genuine = {p: parse_pdf(p, pw) for p in sets["genuine"]}
@@ -44,21 +50,22 @@ def main() -> None:
 
     def model_without(exclude: Path | None) -> ProvenanceModel:
         return ProvenanceModel.train({b: [genuine[p] for p in ps if p != exclude]
-                                      for b, ps in by_bank.items()})
+                                      for b, ps in by_bank.items()},
+                                     display={b: b.upper() for b in by_bank})
 
     full = model_without(None)
+    if args.save_model:
+        full.save(DATA / "model.json")
+        print(f"Saved fingerprints for {len(full.banks)} banks to data/private/model.json "
+              "(git-ignored; never publish it).")
     rows = []
     for set_name, paths in sets.items():
         for p in paths:
             model = model_without(p) if set_name == "genuine" else full
-            rep = analyze(p, model, passwords=pw)
-            # use the folder's bank: real statements are matched by folder, not by text
-            if rep.parsed.ok:
-                rep.findings = [f for f in rep.findings if f.layer != "provenance"]
-                if p.parent.name in model.banks:
-                    rep.findings += model.check(rep.parsed, p.parent.name)
-                rep.score = combine(rep.findings)
-                rep.action = route(rep.risk)
+            # the folder names the bank the statement claims to be from
+            # (skipped when that bank has too few other genuine files to model)
+            rep = analyze(p, model, passwords=pw, bank=p.parent.name,
+                          use_provenance=p.parent.name in model.banks)
             rows.append((set_name, p.parent.name, short_id(p), rep))
 
     print("DocTrace Rings: full pipeline on the private set (real documents)")
