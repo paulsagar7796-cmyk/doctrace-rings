@@ -1,0 +1,21 @@
+# Evaluation settings for DocTrace Rings.
+
+[seeds]
+benchmark = 7
+
+# PDF editors reserved for testing. Nobody on the team uses them while building, and
+# the development tamper kits in bench/tamper.py are fictional and don't imitate them.
+# (The private test set was made with these by someone outside the team.)
+[held_out_editors]
+names = [
+  "iLovePDF (online)",
+  "Icecream PDF Editor",
+  "Microsoft Print to PDF",
+  "Apple Preview",
+  "LibreOffice Draw",
+  "Inkscape",
+]
+
+# Used by the team only to retype from-scratch fakes for the private test set.
+[rebuild_tools]
+names = ["Apple Pages"]
