@@ -14,3 +14,6 @@ venv/
 .env
 .streamlit/secrets.toml
 .DS_Store
+
+# Generated benchmark output (rebuild with: python -m bench.generate --seed 7)
+bench/out/
