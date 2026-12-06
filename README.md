@@ -4,9 +4,9 @@
 
 Open-source document forensics for Indian lenders. Built for NovaStark Hacks 2026, FinTech & Secure Banking track.
 
-> **Status: in development.**
-> - The design and evaluation plan are set.
-> - Numbers marked "target" haven't been measured yet.
+> **Status: working prototype (7 December 2026).**
+> - All three layers, the reviewer app, the benchmark and the tests run end to end, offline.
+> - Every number below names the data it was measured on. Simulated results are labelled.
 > - "DocTrace Rings" is a working name.
 
 ## The problem
@@ -36,36 +36,37 @@ Every statement or payslip goes through three layers. Each finding points to a p
 
 ### 1. Integrity: does the document agree with itself?
 
-- **Structure:** incremental saves, producer and creator metadata, fonts added after the file was created, and text drawn over hidden text.
+- **Structure:** editing tools named in the file's details, modified-after-created dates, a font loaded twice on one page, text hidden under a white box with new text on top, amounts in a different font or size from the rest of the column, and amounts written into the page out of order (added later).
 - **Revision recovery:** when an editor saves incrementally, the earlier version stays inside the file. DocTrace rebuilds it and shows the original value beside the edited one.
-- **Arithmetic:** the running balance is recomputed line by line. Changing one credit breaks every balance after it unless the forger fixes them all.
+- **Arithmetic:** the running balance is recomputed line by line, plus the closing balance. Changing one credit breaks the balance unless the forger fixes every later line.
 - **Indian formats:**
-  - UPI, NEFT and IMPS narration patterns.
-  - IFSC codes checked against the published list.
-  - Indian digit grouping (₹1,23,456.00).
+  - UPI and IMPS references (12 digits) and NEFT UTRs (16 characters).
+  - IFSC code format.
+  - Dates in order and inside the statement period.
+  - One consistent digit grouping (Indian ₹1,23,456.00 or plain).
 - **Payslips:**
   - Gross pay minus deductions equals net pay.
-  - Statutory deductions (PF, professional tax, TDS) are plausible.
+  - Statutory deductions are plausible: PF is 12% of basic pay or the usual ₹1,800 cap, and professional tax is at most ₹300 a month.
   - Net pay matches the salary credit in the statement.
 - **Harmless re-saves:** merging or compressing a genuine PDF changes the file without changing what it says. DocTrace scores these lower than edits to the text, so genuine borrowers aren't flagged for how an agent handled their file.
 
 ### 2. Provenance: did the claimed bank produce this file?
 
-Each bank's statement software leaves a consistent structural fingerprint: PDF version, object layout, font set, and the way text is drawn. DocTrace learns these fingerprints from genuine statements, using structure only and never the text. A statement rebuilt from scratch can have perfect arithmetic and still fail this check.
+Each bank's statement software leaves a consistent structural fingerprint: the tools named in the file, PDF version, protection, page size, font set, internal layout, and how each page's drawing instructions are put together. DocTrace learns one profile per bank from genuine statements only (a one-class model), using structure and never the text. A statement rebuilt from scratch can have perfect arithmetic and still fail this check.
+
+Two lessons from real statements are built in: some banks write a scrambled value in the "producer" field, and banks update their software between months, so tool versions are ignored.
 
 ### 3. Rings: has this forgery been seen before?
 
-DocTrace extracts each document's "forgery DNA":
-- template layout
-- editor traces
-- fonts introduced by edits
-- logo image hashes
+DocTrace extracts each document's "forgery DNA": only what differs from a genuine file, such as the editing tool, fonts the bank never uses, the size of retyped text, how the pages were rebuilt, and how the edit was made. Genuine documents have empty DNA, so they are never linked by it. DNA is compared with MinHash.
 
-A graph links applications that share DNA, together with the loan agents, employers and devices behind them. Clusters reveal:
+A graph links applications that share a device, a forgery kit (the same editing tool, or two other specific traces) or a little-known employer. Groups are ranked by coordination (shared kit, devices, little-known employers, one loan agent), scaled by how many of their documents carry warnings. This reveals:
 
 - **forgery kits** reused across applications;
-- **shell employers**, whose payslips share one template and whose "employees" arrive through one agent;
-- **agents** whose files keep carrying the same edits.
+- **shell employers** named by several applicants who arrive through one agent;
+- **clean-looking applications** that belong to a ring, which single-document checks can't catch.
+
+A loan agent alone is not a link, because one agent serves many honest customers. Unrelated forgers who use the same popular tool share nothing else, so they stay below the line, and so does a family sharing one phone.
 
 ### Suggested actions
 
@@ -80,6 +81,8 @@ DocTrace never rejects a borrower by itself. It suggests the next step for a rev
 
 Account Aggregator becomes the step-up for suspicious files, so honest borrowers don't face extra steps.
 
+**Why a rule score, not a trained model:** we have no real fraud labels, and a reviewer needs to see exactly why a file was flagged. Each check has a weight; findings combine with a noisy-OR, so several weak signals add up but the score never passes 1. The reasons shown are each finding's exact share of the score. A trained combiner (such as CatBoost with SHAP) can replace it once labelled data exists.
+
 ## How it works
 
 ```mermaid
@@ -87,8 +90,8 @@ flowchart LR
     U["Uploaded PDF<br/>statement or payslip"] --> P["Parser<br/>PyMuPDF, pikepdf"]
     P --> I["Integrity checks<br/>structure, revisions, arithmetic,<br/>Indian formats, payslip rules"]
     P --> V["Provenance<br/>bank generator fingerprint"]
-    P --> D["Forgery DNA<br/>template, editor traces,<br/>fonts, logo hash"]
-    I --> S["Risk combiner<br/>rules and CatBoost,<br/>SHAP reasons"]
+    P --> D["Forgery DNA<br/>editing tool, fonts,<br/>retyped text, page build"]
+    I --> S["Risk combiner<br/>transparent rule score,<br/>exact reasons"]
     V --> S
     D --> G["Ring graph<br/>applications, agents,<br/>employers, devices"]
     S --> R["Action router"]
@@ -98,11 +101,11 @@ flowchart LR
 
 | Part | Built with |
 |---|---|
-| PDF parsing and revision recovery | PyMuPDF, pikepdf |
-| Integrity checks | Python, pandas, Razorpay's open IFSC dataset |
-| Provenance fingerprints | scikit-learn one-class models |
-| Risk combiner and reasons | CatBoost, SHAP |
-| Forgery DNA and ring graph | NetworkX, MinHash (datasketch) |
+| PDF parsing and revision recovery | PyMuPDF |
+| Integrity checks | Python |
+| Provenance fingerprints | one-class profile per bank, learned from genuine files |
+| Risk combiner and reasons | noisy-OR rule score; every point of risk traces to a finding |
+| Forgery DNA and ring graph | MinHash, NetworkX |
 | Reviewer app | Streamlit, Plotly |
 | Packaging | Docker |
 
@@ -113,8 +116,8 @@ The 5-minute live demo:
 1. A judge names an amount and a PDF editor, and we change that amount on a sample statement.
 2. DocTrace marks the edited line on the page within seconds. If the editor saved incrementally, it also shows the original value.
 3. A statement rebuilt from scratch, with perfect arithmetic, fails the provenance check.
-4. The ring view shows the same forgery kit in other applications from one agent, including a shell employer.
-5. The untouched genuine statement passes.
+4. The ring view shows the same forgery kit in other applications from one agent, including a shell employer, and two ring members whose own documents look clean.
+5. The untouched genuine statement passes, and so does a family sharing one phone.
 
 All sample documents use fictional banks.
 
@@ -122,31 +125,59 @@ All sample documents use fictional banks.
 
 **Data**
 
-- **DocTrace-Bench (public):** statements and payslips from fictional banks, edited by several people using several PDF editors, plus statements rebuilt from scratch. Every edit is logged, so the changed region is known exactly.
-- **Genuine set (private):** the team's own e-statements from several Indian banks, kept offline. Only aggregate results are published.
-- **Simulated application streams:** applications, agents and employers generated around benchmark documents, used to test the ring layer.
+- **Private set (real documents, kept offline):** 10 genuine e-statements from 3 Indian banks; 4 copies edited by a friend outside the team with 3 PDF tools the developers never used (one copy came back unopenable); 5 statements retyped from scratch by the team in a word processor. Only aggregate results are published.
+- **DocTrace-Bench v0.1 (public, fictional banks, seed 7):** 3 fictional banks with different PDF software, 120 genuine statements and 120 payslips (half used only for training the provenance profiles), 60 edited copies made with our own development tamper kits in three styles, 30 statements rebuilt by two fake-statement kits, and 30 edited payslips.
+- **Simulated application stream (fictional, seed 7):** 358 applications with agents, employers and devices: 300 genuine (including a family of 3 sharing a phone), 30 unrelated lone forgers, and 4 rings of 7.
 
 **Rules**
 
-- PDF editors used for testing are never used during development.
-- Edits to genuine statements are made by someone outside the development team.
+- PDF editors used for testing are never used during development (`bench/config.toml`).
+- Edits to genuine statements were made by someone outside the development team.
 - Every reported number names the data it comes from, and simulated results are labelled.
 
-**Metrics**
+### Results on real statements (private set)
 
-| Metric | Target | Measured |
+| Measure | Result | Target |
 |---|---|---|
-| Edited documents flagged | ≥ 90% | not yet |
-| Genuine statements wrongly flagged | ≤ 10% | not yet |
-| Rebuilt fakes caught by provenance | ≥ 60% | not yet |
-| Edited region located (IoU ≥ 0.5) | ≥ 80% | not yet |
-| Forgery kits recovered in simulated streams (cluster purity) | ≥ 0.9 | not yet |
-| Time per document on a laptop | under 5 s | not yet |
+| Genuine statements wrongly flagged | 0 of 10 | at most 1 in 10 |
+| Edited copies flagged | 3 of 3 (the 4th, unopenable, goes to step-up) | at least 90% |
+| Statements rebuilt from scratch flagged | 5 of 5 | at least 3 of 5 |
 
-We compare against three baselines:
-- a metadata-only check
-- the running-balance check alone
-- single-document scoring without the ring layer
+Read these with care:
+- The set is small. On it, a simple metadata-only check does as well, and every catch came from file structure and provenance. The table reader doesn't yet read the three real banks' layouts reliably, so the running-balance check was skipped on all of them rather than guessed.
+- The first full run wrongly flagged 7 of 10 genuine statements. We fixed four general causes after seeing those results: white table cells mistaken for cover-ups, the word after an "IFSC" label read as a code, other banks' IFSC codes in transfer descriptions used to guess the bank, and a misread table layout reported as broken balances. Two earlier fixes to the first go/no-go script (scrambled producer values; ignoring software versions) were also made after seeing results. All six are logged.
+
+### Results on DocTrace-Bench (fictional banks, test split)
+
+| Measure | Full pipeline | Metadata-only baseline | Running-balance-only baseline |
+|---|---|---|---|
+| Edited statements flagged | 60/60 (100%) | 40/60 (67%) | 40/60 (67%) |
+| Rebuilt fakes flagged | 30/30 (100%) | 30/30 (100%) | 0/30 (0%) |
+| Genuine statements wrongly flagged | 0/60 (0%) | 0/60 (0%) | 0/60 (0%) |
+
+| Editing method | Flagged | Hold or manual review | Pointed to the edited amount |
+|---|---|---|---|
+| White box + retyped, saved on top | 20/20 | 20/20 | 20/20 |
+| Removed + retyped, file rewritten | 20/20 | 20/20 | 19/20 |
+| Retyped AND every later balance fixed, metadata copied | 20/20 | 16/20 | 0/20 |
+
+- Payslips: 0 of 60 genuine flagged; 30 of 30 edited flagged (net pay raised alone, or basic, gross and net raised together).
+- Time per document: median 0.18 s, slowest 0.39 s on one laptop core.
+- The careful edits, where the arithmetic is fixed and the metadata copied back, are caught only by how the pages were rebuilt, so the tool can't point at the changed line. Most go to manual review, the rest to Account Aggregator step-up.
+
+### Results on rings (simulated stream)
+
+| Measure | With rings | Single-document scoring only |
+|---|---|---|
+| Rings found | 4 of 4 | not applicable |
+| Ring applications flagged | 28/28 | 20/28 |
+| Ring members with clean documents flagged | 8/8 | 0/8 |
+| Genuine applications inside flagged groups | 0/300 | - |
+| Family sharing a phone flagged as a ring | no | - |
+
+We built this simulation ourselves, so it shows the mechanism works, not how often rings appear or how well this would do on a lender's real pipeline.
+
+Reproduce: `python -m bench.generate --seed 7 && python -m bench.evaluate` (writes `bench/out/results.md`).
 
 ## Prior art
 
@@ -159,7 +190,7 @@ We compare against three baselines:
 
 ## Getting started
 
-> These commands are planned. They'll work once the first version lands (target: 7 December 2026).
+Python 3.11. Everything runs offline.
 
 ```bash
 git clone <repository-url>
@@ -167,38 +198,43 @@ cd <repository-folder>
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-streamlit run app/streamlit_app.py
+pip install -e .
+
+python -m bench.generate --seed 7     # fictional benchmark and simulated stream (about 80 s)
+python -m bench.evaluate              # metrics table, about 15 s
+streamlit run app/streamlit_app.py    # reviewer app at http://localhost:8501
+pytest                                # unit tests
 ```
 
-With Docker:
+With Docker (builds the demo data inside the image):
 
 ```bash
-docker build -t doctrace .
-docker run -p 8501:8501 doctrace
+docker build -t doctrace-rings .
+docker run --rm -p 8501:8501 doctrace-rings
 ```
 
-Benchmark:
+On your own private documents (prints counts and check names only, never contents):
 
 ```bash
-python -m bench.generate --seed 7
-python -m bench.evaluate
+python -m bench.evaluate_private      # reads data/private/{genuine,edited,rebuilt}/<bank>/*.pdf
 ```
 
-## Repository layout (planned)
+## Repository layout
 
 ```text
 src/doctrace/
-  parse/        PDF parsing and revision recovery
-  checks/       structure, arithmetic, Indian formats, payslip rules
+  parse/        PDF parsing, revision recovery, statement and payslip tables
+  checks/       structure, running balance, Indian formats, payslip rules
   provenance/   bank generator fingerprints
-  rings/        forgery DNA, graph and clustering
-  score/        risk combiner and SHAP reasons
+  rings/        forgery DNA (MinHash), application graph, group scoring
+  score/        risk combiner with exact reasons
   router.py     suggested actions
+  pipeline.py   one call from PDF to findings, risk, action and DNA
 app/            Streamlit reviewer app
-bench/          fictional-bank generator, tamper logs, evaluation
+bench/          fictional banks, tamper kits, generator, evaluation
+experiments/    first go/no-go script on the private set
 data/private/   genuine documents (git-ignored, never committed)
 tests/
-docs/
 ```
 
 ## Data, privacy and safety
@@ -211,6 +247,9 @@ docs/
 ## Limitations
 
 - A forger who copies a bank's PDF software exactly can pass the provenance check.
+- Careful edits that fix every balance are detected only through file structure, and the edited line can't be pinpointed.
+- The statement table reader handles the fictional layouts but not yet the real banks' layouts, so on real statements the running-balance check is skipped, never guessed.
+- The real-document set is small (10 genuine, 3 edited, 5 rebuilt). The benchmark and ring results come from data we generated, so they are likely optimistic.
 - Fingerprints drift when a bank changes its statement software, so they need refreshing.
 - Scanned and photographed documents are out of scope for the first version.
 - Revision recovery only works when the editor saved incrementally.
@@ -220,13 +259,15 @@ docs/
 
 | When | Milestone |
 |---|---|
-| 30 Nov 2026 | First measurement on genuine statements with blind edits |
-| 7 Dec 2026 | Integrity checks, provenance, ring graph and reviewer app working end to end |
+| 30 Nov–7 Dec 2026 | First measurement on genuine statements with blind edits (done) |
+| 7 Dec 2026 | Integrity checks, provenance, ring graph and reviewer app working end to end (done) |
 | 9 Dec 2026 | Benchmark results, walkthrough video, Round 1 submission |
 | 14 Dec 2026 | Top 75 announced |
 | 20 Dec 2026 | Finale demo |
 
 Later:
+- read more real statement layouts, so the running-balance check covers every bank
+- check IFSC codes against [Razorpay's open IFSC dataset](https://github.com/razorpay/ifsc)
 - forensics for scanned documents (error level analysis, copy-move detection)
 - Form 16, 26AS and AIS cross-checks
 - case notes in which every sentence cites a finding
@@ -247,7 +288,6 @@ Later:
 - [Perfios: document tamper check](https://perfios.ai/sg/products/document-tamper-and-behavioural-check)
 - [FinBox: bank statement fraud checks](https://www.finbox.in/lp/bankstatementanalyser/fraud)
 - [IDfy: spotting fake bank statements](https://idfy.com/blog/dont-bank-on-fakes-spotting-fake-bank-statements)
-- [Razorpay IFSC dataset](https://github.com/razorpay/ifsc): MIT-licensed code, public-domain data, built mainly from RBI's NEFT and RTGS lists
 
 ## License
 
