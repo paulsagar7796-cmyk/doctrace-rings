@@ -30,3 +30,18 @@ def test_same_tool_alone_is_not_a_ring():
             for i in range(4)]
     clusters = score_clusters(build_graph(apps))
     assert clusters and clusters[0].score < 0.5
+
+
+def test_new_upload_joins_the_ring_that_shares_its_kit():
+    from doctrace.rings.graph import place
+
+    kit = {"tool:FastFix Editor", "font:Helvetica-Oblique", "method:hidden_text"}
+    ring = [Application(f"R{i}", "DSA-9", "Shree Ganesh Traders", f"D{i % 2}", 0.9, kit)
+            for i in range(5)]
+    others = [Application(f"G{i}", "DSA-1", f"Employer {i}", f"D-g{i}", 0.0) for i in range(10)]
+    group, links = place(Application("NEW", "DSA-5", "Somewhere", "D-new", 0.9, kit),
+                         ring + others)
+    assert group is not None and {"R0", "NEW"} <= set(group.members) and group.score >= 0.5
+    assert any("kit:tool:FastFix Editor" in v for _, vals in links for v in vals)
+    alone, no_links = place(Application("N2", "DSA-5", "Somewhere", "D-n2", 0.0), ring + others)
+    assert alone is None and no_links == []

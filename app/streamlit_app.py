@@ -29,7 +29,13 @@ from doctrace.parse.pdf import parse_pdf  # noqa: E402
 from doctrace.parse.statement import parse_statement  # noqa: E402
 from doctrace.pipeline import Report, analyze  # noqa: E402
 from doctrace.provenance.fingerprint import ProvenanceModel  # noqa: E402
-from doctrace.rings.graph import Application, build_graph, explain, score_clusters  # noqa: E402
+from doctrace.rings.graph import (  # noqa: E402
+    Application,
+    build_graph,
+    explain,
+    place,
+    score_clusters,
+)
 from doctrace.router import EXPLAIN, LABELS, RING_HOLD, route  # noqa: E402
 
 OUT = ROOT / "bench" / "out"
@@ -48,6 +54,7 @@ SAMPLES = {
     "Edited carefully: amount AND every later balance fixed": ("edited", "careful"),
     "Rebuilt from scratch with a fake-statement tool": ("rebuilt", None),
     "Payslip with net pay raised (checked against its statement)": ("payslip_edited", "net_only"),
+    "A statement from a forgery ring (looks clean on its own)": ("ring", None),
 }
 
 st.set_page_config(page_title="DocTrace Rings", page_icon="🔎", layout="wide")
@@ -62,6 +69,15 @@ def load_model() -> ProvenanceModel | None:
         if path.exists():
             banks.update(ProvenanceModel.load(path).banks)
     return ProvenanceModel(banks) if banks else None
+
+
+@st.cache_resource
+def stream_apps() -> list[Application]:
+    """The simulated stream of earlier applications, with each document's risk and DNA."""
+    stream, analysis = load_stream()
+    return [Application(a["app_id"], a["dsa"], a["employer"], a["device"],
+                        analysis[a["doc"]]["risk"], set(analysis[a["doc"]]["dna"]))
+            for a in stream]
 
 
 def demo_ready() -> bool:
@@ -155,6 +171,55 @@ def show_report(rep: Report, data: bytes, password: str | None, key: str) -> Non
                      caption="Red boxes show where the evidence is.", width="stretch")
 
 
+def ring_panel(rep: Report, key: str, details: dict[str, str] | None = None) -> None:
+    """Where this document would sit among earlier applications."""
+    st.subheader("Compare with earlier applications")
+    if not (OUT / "stream.csv").exists() or rep.score is None:
+        st.caption("No earlier applications on this machine.")
+        return
+    apps = stream_apps()
+    st.caption(f"Earlier applications: the simulated stream of {len(apps)} fictional loan "
+               "applications. Add this application's details to check shared agents, "
+               "employers and devices too; the forgery kit is compared either way.")
+    c1, c2, c3 = st.columns(3)
+    d = details or {}
+    dsa = c1.text_input("Loan agent (DSA) code", d.get("dsa", ""), key=f"dsa_{key}",
+                        placeholder="e.g. DSA-07")
+    employer = c2.text_input("Employer", d.get("employer", ""), key=f"emp_{key}")
+    device = c3.text_input("Device ID", d.get("device", ""), key=f"dev_{key}")
+    new = Application("THIS-UPLOAD", dsa.strip() or "(new agent)",
+                      employer.strip() or "(new employer)", device.strip() or "(new device)",
+                      rep.risk, set(rep.dna))
+    group, links = place(new, apps)
+    if not links:
+        st.success("No links to earlier applications: no shared forgery kit, device or "
+                   "little-known employer.")
+        return
+    by_id = {a.app_id: a for a in apps}
+    kinds = {"kit": "same forgery kit", "device": "same device", "employer": "same employer"}
+    rows = [{"Application": other,
+             "Shared": "; ".join(f"{kinds[v.split(':', 1)[0]]} ({v.split(':', 1)[1]})"
+                                 for v in values),
+             "Their suggested action": LABELS[route(by_id[other].risk)]}
+            for other, values in links]
+    st.markdown(f"Linked directly to **{len(links)}** earlier application(s):")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                 height=min(300, 38 + 35 * len(rows)))
+    if group is None:
+        return
+    before, after = route(rep.risk), route(rep.risk, group.score)
+    line = (f"Together they form a group of **{group.size}** with ring score "
+            f"**{group.score:.2f}**: {explain(group)}")
+    if group.score >= RING_HOLD:
+        st.error(line + (f" On its own this file would be '{LABELS[before]}'; as part of this "
+                         f"group the suggested action is **{LABELS[after]}**."
+                         if after != before else ""))
+    else:
+        st.info(line + f" That's below the {RING_HOLD} line, so the group alone doesn't "
+                       "change the suggested action.")
+    st.plotly_chart(group_figure(group, [*apps, new]), width="stretch", key=f"fig_{key}")
+
+
 def tab_upload() -> None:
     model = load_model()
     st.subheader("Upload bank statements")
@@ -234,6 +299,8 @@ def tab_upload() -> None:
     st.download_button("Download this file's findings (JSON)",
                        json.dumps(to_record(rep, names), indent=2, ensure_ascii=False),
                        f"{Path(rep.name).stem}_findings.json", "application/json")
+    st.divider()
+    ring_panel(rep, f"upload_{pick}")
 
 
 def tab_document() -> None:
@@ -242,24 +309,33 @@ def tab_document() -> None:
     st.markdown("Documents from the fictional benchmark banks, with the answer key shown.")
     label = st.selectbox("Sample", list(SAMPLES))
     set_name, kind = SAMPLES[label]
-    rows = [r for r in load_manifest() if r["set"] == set_name and r["split"] == "test"
-            and (kind is None or r["kind"] == kind) and r["bank"] in ("knb", "")]
-    row = rows[0]
-    data = (OUT / row["file"]).read_bytes()
-    pair = parse_statement(parse_pdf(OUT / row["pair"])) if set_name.startswith("payslip") \
-        else None
+    pair, details = None, None
+    if set_name == "ring":
+        stream, _ = load_stream()
+        # a clean-looking member of the first ring, shown without its own application
+        app = next(a for a in stream if a["truth"] == "ring-clean")
+        row = {"file": app["doc"]}
+        details = {k: app[k] for k in ("dsa", "employer", "device")}
+        st.caption(f"Answer key: this is a member of simulated {app['ring']}. Its own document "
+                   "looks clean; the application details below (filled in from its form) "
+                   "link it to the ring.")
+    else:
+        row = next(r for r in load_manifest() if r["set"] == set_name and r["split"] == "test"
+                   and (kind is None or r["kind"] == kind) and r["bank"] in ("knb", ""))
+        if set_name.startswith("payslip"):
+            pair = parse_statement(parse_pdf(OUT / row["pair"]))
     if set_name == "edited":
         st.caption(f"Answer key (hidden from the checks): page {int(row['page']) + 1}, "
                    f"{row['old']} → {row['new']}.")
+    data = (OUT / row["file"]).read_bytes()
     rep = analyze(data, load_model(), statement=pair, name=row["file"])
     show_report(rep, data, None, "sample")
+    st.divider()
+    ring_panel(rep, f"sample_{label}", details)
 
 
 def tab_rings() -> None:
-    stream, analysis = load_stream()
-    apps = [Application(a["app_id"], a["dsa"], a["employer"], a["device"],
-                        analysis[a["doc"]]["risk"], set(analysis[a["doc"]]["dna"]))
-            for a in stream]
+    apps = stream_apps()
     g = build_graph(apps)
     clusters = score_clusters(g)
     st.markdown(f"**{len(apps)} loan applications** from a simulated stream (fictional people, "
@@ -273,7 +349,7 @@ def tab_rings() -> None:
     choice = st.selectbox("Show group", [c.cid for c in clusters[:12]],
                           format_func=lambda i: f"#{i} (score {clusters[i - 1].score:.2f})")
     c = clusters[choice - 1]
-    st.plotly_chart(group_figure(c, apps), width="stretch")
+    st.plotly_chart(group_figure(c, apps), width="stretch", key="fig_rings")
     family = next((cl for cl in clusters if cl.parts["shared_device"] and
                    cl.parts["documents_with_warnings"] == 0 and cl.size >= 3), None)
     if family:
@@ -304,7 +380,7 @@ def group_figure(c, apps: list[Application]) -> go.Figure:
         ex += [pos[u][0], pos[v][0], None]
         ey += [pos[u][1], pos[v][1], None]
     fig = go.Figure(go.Scatter(x=ex, y=ey, mode="lines", line={"color": "#bbb", "width": 1},
-                               hoverinfo="skip"))
+                               showlegend=False, hoverinfo="skip"))
     apps_n = [n for n in h if h.nodes[n].get("kind") == "app"]
     ents = [n for n in h if h.nodes[n].get("kind") != "app"]
     fig.add_trace(go.Scatter(
@@ -326,9 +402,7 @@ def group_figure(c, apps: list[Application]) -> go.Figure:
 
 def tab_queue() -> None:
     stream, analysis = load_stream()
-    apps = [Application(a["app_id"], a["dsa"], a["employer"], a["device"],
-                        analysis[a["doc"]]["risk"], set(analysis[a["doc"]]["dna"]))
-            for a in stream]
+    apps = stream_apps()
     clusters = score_clusters(build_graph(apps))
     ring_of = {m: c for c in clusters for m in c.members}
     rows = []

@@ -52,6 +52,27 @@ class Cluster:
         return len(self.members)
 
 
+def kit_link(dna_a: set[str], dna_b: set[str], sig_a: list[int], sig_b: list[int]
+             ) -> str | None:
+    """Label of the forgery kit two documents share, or None.
+
+    Same editing tool, or two other specific traces in common, and similar DNA overall.
+    Documents made with different tools never share a kit, even with a font in common.
+    """
+    spec_a = {t for t in dna_a if t.startswith(SPECIFIC)}
+    spec_b = {t for t in dna_b if t.startswith(SPECIFIC)}
+    if not spec_a or not spec_b:
+        return None
+    tools_a = {t for t in spec_a if t.startswith("tool:")}
+    tools_b = {t for t in spec_b if t.startswith("tool:")}
+    if tools_a and tools_b and not tools_a & tools_b:
+        return None
+    same_tool, common = tools_a & tools_b, spec_a & spec_b
+    if (same_tool or len(common) >= 2) and similarity(sig_a, sig_b) >= KIT_SIMILARITY:
+        return sorted(same_tool)[0] if same_tool else " + ".join(sorted(common)[:2])
+    return None
+
+
 def build_graph(apps: list[Application]) -> nx.Graph:
     g = nx.Graph()
     for a in apps:
@@ -79,20 +100,21 @@ def build_graph(apps: list[Application]) -> nx.Graph:
                 link(x, y, "employer", employer)
 
     sigs = {a.app_id: minhash(a.dna) for a in apps}
-    specific = {a.app_id: {t for t in a.dna if t.startswith(SPECIFIC)} for a in apps}
-    marked = [a for a in apps if specific[a.app_id]]
+    marked = [a for a in apps if any(t.startswith(SPECIFIC) for t in a.dna)]
     for a, b in combinations(marked, 2):
-        common = specific[a.app_id] & specific[b.app_id]
-        tools_a = {t for t in specific[a.app_id] if t.startswith("tool:")}
-        tools_b = {t for t in specific[b.app_id] if t.startswith("tool:")}
-        if tools_a and tools_b and not tools_a & tools_b:
-            continue  # made with different tools: a shared font alone isn't a shared kit
-        same_tool = tools_a & tools_b
-        if (same_tool or len(common) >= 2) and \
-                similarity(sigs[a.app_id], sigs[b.app_id]) >= KIT_SIMILARITY:
-            label = sorted(same_tool)[0] if same_tool else " + ".join(sorted(common)[:2])
+        label = kit_link(a.dna, b.dna, sigs[a.app_id], sigs[b.app_id])
+        if label:
             link(a.app_id, b.app_id, "kit", label)
     return g
+
+
+def place(new: Application, apps: list[Application]
+          ) -> tuple[Cluster | None, list[tuple[str, list[str]]]]:
+    """Add one new application to the others: its group (if any) and its direct links."""
+    g = build_graph([*apps, new])
+    group = next((c for c in score_clusters(g) if new.app_id in c.members), None)
+    links = [(other, sorted(g[new.app_id][other]["values"])) for other in g[new.app_id]]
+    return group, sorted(links)
 
 
 def score_clusters(g: nx.Graph) -> list[Cluster]:
