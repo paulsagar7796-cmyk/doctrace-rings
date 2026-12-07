@@ -191,6 +191,54 @@ def late_text(pd: ParsedDoc, st: Statement | None) -> list[Finding]:
     return out[:3]
 
 
+def rewritten_rows(pd: ParsedDoc, st: Statement | None) -> list[Finding]:
+    """Rows from some line down were written into the page after the rest of the table.
+
+    A careful forger changes an amount and then every balance below it, so the sums
+    add up. On the page with the change, the rows above it still come from the bank's
+    software, but that row and every row below were written in later: after all the
+    dates and descriptions of the table. Statement software writes a table in one
+    pass, so its balances are either all in step with the text or all written after
+    it (column by column). A switch partway down the page is what marks the edit.
+    """
+    if st is None or not st.readable:
+        return []
+    for p, words in enumerate(pd.words):
+        txns = sorted((t for t in st.txns if t.page == p and t.balance_word and t.row_bbox),
+                      key=lambda t: t.row_bbox[1])
+        if len(txns) < 4:
+            continue
+        cells = {id(w) for t in txns for w in [*t.amount_words, t.balance_word]}
+        # latest-written description/date word in each row and every row below it
+        row_text = [max((w.order for w in words if id(w) not in cells
+                         and t.row_bbox[1] - 1 <= w.yc <= t.row_bbox[3] + 1), default=-1)
+                    for t in txns]
+        below = [max(row_text[i:]) for i in range(len(txns))]
+        if min(below) < 0:
+            continue
+        # The bottom row's balance always comes after its own text, so it proves nothing.
+        after = [t.balance_word.order > below[i] for i, t in enumerate(txns)][:-1]
+        if not any(after) or all(after):
+            continue
+        k = after.index(True)
+        n = len(after) - k + 1
+        if all(after[k:]):  # one switch, from that row to the bottom
+            t = txns[k]
+            late_amount = next((w for w in t.amount_words if w.order > below[k]), None)
+            where = late_amount or t.balance_word
+            return [Finding(
+                "integrity.rewritten_rows", "integrity", 0.8,
+                f"Page {p + 1}, from line {t.line} down (starting at '{where.text}'): {n} "
+                "balance(s) were written into the file after the rest of the table, while "
+                "the lines above were not. This is "
+                "how a careful edit looks: one amount changed, then every balance below it "
+                "retyped so the totals still add up.",
+                p, where.bbox, {"line": t.line, "rows_rewritten": n,
+                                "amount_also_rewritten": late_amount is not None})]
+    return []
+
+
 def run(pd: ParsedDoc, st: Statement | None) -> list[Finding]:
     return (revisions(pd) + editor_metadata(pd) + dates(pd) + font_copies(pd)
-            + hidden_text(pd, st) + typography(st) + late_text(pd, st))
+            + hidden_text(pd, st) + typography(st) + late_text(pd, st)
+            + rewritten_rows(pd, st))

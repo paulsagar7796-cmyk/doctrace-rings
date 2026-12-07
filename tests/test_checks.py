@@ -111,3 +111,18 @@ def test_bank_name_matches_whole_words_only():
 
     assert model.claimed_bank(doc("Statement from KNB Mumbai")) == "xkb"
     assert model.claimed_bank(doc("Transfer ref XKNB0001234")) is None
+
+
+def test_rewritten_rows(docs):
+    def ids_for(name):
+        pd = parse_pdf(docs[name])
+        return {f.check_id for f in structure.rewritten_rows(pd, parse_statement(pd))}
+
+    assert "integrity.rewritten_rows" not in ids_for("genuine")
+    assert "integrity.rewritten_rows" in ids_for("silentfix")
+
+
+def test_amounts_negative_and_one_decimal():
+    assert parse_amount("-310.00") == -310.0
+    assert parse_amount("1500.5") == 1500.5
+    assert parse_amount("-") is None

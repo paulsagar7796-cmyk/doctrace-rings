@@ -22,6 +22,7 @@ WEIGHTS = {
     "integrity.payslip_total_deductions": 0.85,
     "integrity.font_mismatch": 0.8,
     "integrity.late_text": 0.8,
+    "integrity.rewritten_rows": 0.8,
     "integrity.payslip_pf": 0.7,
     "integrity.payslip_pt": 0.7,
     "integrity.closing_balance": 0.7,
