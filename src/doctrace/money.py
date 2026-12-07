@@ -6,17 +6,19 @@ import re
 
 INDIAN = re.compile(r"^\d{1,2}(,\d{2})*,\d{3}\.\d{2}$")
 WESTERN = re.compile(r"^\d{1,3}(,\d{3})+\.\d{2}$")
-PLAIN = re.compile(r"^\d+\.\d{2}$")
+PLAIN = re.compile(r"^\d+\.\d{1,2}$")  # some banks drop a trailing zero
 _SUFFIX = re.compile(r"(Cr|Dr|CR|DR)$")
 
 
 def parse_amount(text: str) -> float | None:
-    """Return the value of an amount like 1,23,456.00 or 2500.50, else None."""
+    """Return the value of an amount like 1,23,456.00, 2500.5 or -310.00, else None."""
     t = text.strip().replace("₹", "").replace("Rs.", "")
     t = _SUFFIX.sub("", t).strip()
+    sign = -1.0 if t.startswith("-") else 1.0  # an overdrawn balance
+    t = t.lstrip("-")
     if not (INDIAN.match(t) or WESTERN.match(t) or PLAIN.match(t)):
         return None
-    return float(t.replace(",", ""))
+    return sign * float(t.replace(",", ""))
 
 
 def grouping_style(text: str) -> str | None:
