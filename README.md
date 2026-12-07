@@ -36,11 +36,11 @@ Every statement or payslip goes through three layers. Each finding points to a p
 
 ### 1. Integrity: does the document agree with itself?
 
-- **Structure:** editing tools named in the file's details, modified-after-created dates, a font loaded twice on one page, text hidden under a white box with new text on top, amounts in a different font or size from the rest of the column, and amounts written into the page out of order (added later).
+- **Structure:** editing tools named in the file's details, modified-after-created dates, a font loaded twice on one page, text hidden under a white box with new text on top, amounts in a different font or size from the rest of the column, amounts written into the page out of order (added later), and the switch partway down a page where every row from one line on was written after the rest of the table (the trace of a careful edit that retypes the changed amount and every balance below it).
 - **Revision recovery:** when an editor saves incrementally, the earlier version stays inside the file. DocTrace rebuilds it and shows the original value beside the edited one.
-- **Arithmetic:** the running balance is recomputed line by line, plus the closing balance. Changing one credit breaks the balance unless the forger fixes every later line.
+- **Arithmetic:** the running balance is recomputed line by line, plus the closing balance. Changing one credit breaks the balance unless the forger fixes every later line. The table reader handles headers split over several lines, a single Amount column with a Dr/Cr marker, tables whose header can't be read (columns are inferred from where amounts sit), newest-first order and overdrawn balances, without any bank-specific positions.
 - **Indian formats:**
-  - UPI and IMPS references (12 digits) and NEFT UTRs (16 characters).
+  - UPI and IMPS references (12 digits) and NEFT UTRs (16 or 22 characters).
   - IFSC code format.
   - Dates in order and inside the statement period.
   - One consistent digit grouping (Indian ₹1,23,456.00 or plain).
@@ -144,8 +144,9 @@ All sample documents use fictional banks.
 | Statements rebuilt from scratch flagged | 5 of 5 | at least 3 of 5 |
 
 Read these with care:
-- The set is small. On it, a simple metadata-only check does as well, and every catch came from file structure and provenance. The table reader doesn't yet read the three real banks' layouts reliably, so the running-balance check was skipped on all of them rather than guessed.
-- The first full run wrongly flagged 7 of 10 genuine statements. We fixed four general causes after seeing those results: white table cells mistaken for cover-ups, the word after an "IFSC" label read as a code, other banks' IFSC codes in transfer descriptions used to guess the bank, and a misread table layout reported as broken balances. Two earlier fixes to the first go/no-go script (scrambled producer values; ignoring software versions) were also made after seeing results. All six are logged. A seventh, found later on the same data, made the bank-name fallback match whole words only (a short bank name was found inside another word); it doesn't change these numbers.
+- The set is small. On it, a simple metadata-only check does as well, and every catch came from file structure and provenance.
+- The table reader now reads all three real banks' layouts: the running balance was checked on 2,753 rows across the 10 genuine statements with no breaks. It found no breaks in the 3 edited copies either; those were caught by file structure and provenance.
+- The first full run wrongly flagged 7 of 10 genuine statements. We fixed four general causes after seeing those results: white table cells mistaken for cover-ups, the word after an "IFSC" label read as a code, other banks' IFSC codes in transfer descriptions used to guess the bank, and a misread table layout reported as broken balances. Two earlier fixes to the first go/no-go script (scrambled producer values; ignoring software versions) were also made after seeing results. All six are logged. A seventh, found later on the same data, made the bank-name fallback match whole words only (a short bank name was found inside another word). The eighth and ninth came with the new table reader: it was developed by looking at the shapes of the real layouts (never their contents), and once it read real rows, one genuine statement was flagged because 22-character NEFT UTRs, which banks do use, were treated as wrong. All are logged; none changes the numbers above.
 
 ### Results on DocTrace-Bench (fictional banks, test split)
 
@@ -159,11 +160,11 @@ Read these with care:
 |---|---|---|---|
 | White box + retyped, saved on top | 20/20 | 20/20 | 20/20 |
 | Removed + retyped, file rewritten | 20/20 | 20/20 | 19/20 |
-| Retyped AND every later balance fixed, metadata copied | 20/20 | 16/20 | 0/20 |
+| Retyped AND every later balance fixed, metadata copied | 20/20 | 20/20 | 17/20 |
 
 - Payslips: 0 of 60 genuine flagged; 30 of 30 edited flagged (net pay raised alone, or basic, gross and net raised together).
 - Time per document: median 0.18 s, slowest 0.39 s on one laptop core.
-- The careful edits, where the arithmetic is fixed and the metadata copied back, are caught only by how the pages were rebuilt, so the tool can't point at the changed line. Most go to manual review, the rest to Account Aggregator step-up.
+- The careful edits, where the arithmetic is fixed and the metadata copied back, are caught by how the pages were rebuilt. On the edited page, the changed row and every row below it were written after the rest of the table, which points to the changed line in 17 of 20. The other 3 changed a line near the bottom of a page, where this trace is too short to trust.
 
 ### Results on rings (simulated stream)
 
@@ -178,6 +179,10 @@ Read these with care:
 We built this simulation ourselves, so it shows the mechanism works, not how often rings appear or how well this would do on a lender's real pipeline.
 
 Reproduce: `python -m bench.generate --seed 7 && python -m bench.evaluate` (writes `bench/out/results.md`).
+
+### Held-out editors (in progress)
+
+`python -m bench.heldout prepare` writes 9 fictional statements and an answer sheet to `bench/heldout_test/`. Someone outside the team edits them in the six reserved editors (`bench/config.toml`), following `INSTRUCTIONS.md`, and re-saves one untouched file per editor as a false-alarm check. `python -m bench.heldout score` then reports, per editor, how many edits were flagged and located. Results will be added here when the edits are done.
 
 ## Prior art
 
@@ -213,6 +218,7 @@ Open the **Upload statements** tab and drop in one or more PDFs: bank statements
 - Choose the bank the applicant says the statement is from, or let the app read it from the document.
 - Each file gets a suggested action and the reasons, with red boxes on the page where the evidence is. A payslip is checked against a bank statement uploaded with it.
 - Download a CSV summary of all files, or a JSON record of one file's findings for the case file.
+- **Compare with earlier applications:** the file's forgery DNA is matched against the earlier applications (the simulated stream), and you can add the application's agent code, employer and device. If it joins a suspicious group, the app shows the group, what links it, and how the suggested action changes.
 
 Files are checked in memory on your computer; nothing is sent over the internet or saved. Out of the box the app knows only the fictional banks, so for a real bank only the integrity checks run. To add your own real banks on your machine, put genuine statements in `data/private/genuine/<bank>/` and run `python -m bench.evaluate_private --save-model`. That writes `data/private/model.json`, which is git-ignored and should never be published.
 
@@ -258,8 +264,8 @@ tests/
 ## Limitations
 
 - A forger who copies a bank's PDF software exactly can pass the provenance check.
-- Careful edits that fix every balance are detected only through file structure, and the edited line can't be pinpointed.
-- The statement table reader handles the fictional layouts but not yet the real banks' layouts, so on real statements the running-balance check is skipped, never guessed.
+- Careful edits that fix every balance are detected only through file structure. The edited line is found when the edit leaves at least two rewritten rows on its page; an edit to a page's last line isn't pinpointed.
+- The table reader has been tried on three real banks' layouts. Other layouts may not be read; then the running-balance check is skipped, never guessed.
 - The real-document set is small (10 genuine, 3 edited, 5 rebuilt). The benchmark and ring results come from data we generated, so they are likely optimistic.
 - Fingerprints drift when a bank changes its statement software, so they need refreshing.
 - Scanned and photographed documents are out of scope for the first version.
@@ -277,7 +283,7 @@ tests/
 | 20 Dec 2026 | Finale demo |
 
 Later:
-- read more real statement layouts, so the running-balance check covers every bank
+- try the table reader on more banks' layouts
 - check IFSC codes against [Razorpay's open IFSC dataset](https://github.com/razorpay/ifsc)
 - forensics for scanned documents (error level analysis, copy-move detection)
 - Form 16, 26AS and AIS cross-checks
