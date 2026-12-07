@@ -16,8 +16,9 @@ REFERENCES = [
      "a 12-digit UPI reference"),
     ("IMPS", re.compile(r"\bIMPS/P2[AM]/(\w+)/"), re.compile(r"^\d{12}$"),
      "a 12-digit IMPS reference"),
-    ("NEFT", re.compile(r"\bNEFT/([A-Z]{4}N\w*)/"), re.compile(r"^[A-Z]{4}N\d{11}$"),
-     "a 16-character NEFT UTR"),
+    # NEFT UTRs come in a 16-character and a newer 22-character form
+    ("NEFT", re.compile(r"\bNEFT/([A-Z]{4}N\w*)/"), re.compile(r"^[A-Z]{4}N(\d{11}|\d{17})$"),
+     "a 16- or 22-character NEFT UTR"),
 ]
 
 
