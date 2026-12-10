@@ -60,6 +60,25 @@ SAMPLES = {
 st.set_page_config(page_title="FraudLensDoc", page_icon="🔎", layout="wide")
 
 
+@st.cache_resource(show_spinner=False)
+def ensure_demo_data() -> None:
+    """Build the fictional-bank demo data once per server if it's missing (fresh cloud host)."""
+    if (OUT / "analysis.json").exists():
+        return
+    import subprocess
+
+    with st.spinner("First start: generating the fictional-bank demo data (about 2 minutes)…"):
+        # Separate processes: the benchmark uses a process pool, which can't start inside Streamlit.
+        if not (OUT / "manifest.csv").exists():
+            subprocess.run(
+                [sys.executable, "-m", "bench.generate", "--seed", "7"], cwd=ROOT, check=True
+            )
+        subprocess.run([sys.executable, "-m", "bench.evaluate"], cwd=ROOT, check=True)
+
+
+ensure_demo_data()
+
+
 # ---------------------------------------------------------------------------- data
 @st.cache_resource
 def load_model() -> ProvenanceModel | None:
