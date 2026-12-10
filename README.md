@@ -670,7 +670,8 @@ Please avoid submitting real borrower documents, personal financial information,
 
 - Kankan Kalita
 - Sagar Paul
-- Additional contributors: see the repository history.
+- Sakib Ashraf
+- Parash Agarwala
 
 ---
 
