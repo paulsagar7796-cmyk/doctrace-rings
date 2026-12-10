@@ -29,7 +29,7 @@ from doctrace.provenance.fingerprint import ProvenanceModel
 DIR = Path("bench/heldout_test")
 SEED = 11  # different from the benchmark's, so these statements are new to the model
 PER_BANK = 3
-DATA = "DocTrace-Bench held-out editors (fictional banks, edited by hand outside the team)"
+DATA = "FraudLensDoc-Bench held-out editors (fictional banks, edited by hand outside the team)"
 
 
 def editors() -> list[str]:

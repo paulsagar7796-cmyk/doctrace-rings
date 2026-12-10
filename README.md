@@ -1,12 +1,14 @@
-# DocTrace Rings
+# FraudLensDoc
 
 ### Document Forensics and Fraud-Ring Discovery for Indian Lending
 
-DocTrace Rings is an open-source prototype designed to help lending institutions identify suspicious modifications in financial documents and discover potential coordination patterns across multiple loan applications.
+_Formerly DocTrace Rings. The repository and the Python package keep the name `doctrace`._
+
+FraudLensDoc is an open-source prototype designed to help lending institutions identify suspicious modifications in financial documents and discover potential coordination patterns across multiple loan applications.
 
 It combines PDF integrity analysis, bank-document provenance checks, document-level evidence scoring, and cross-application similarity analysis into one reviewer-oriented workflow.
 
-> **Disclaimer:** DocTrace Rings is a decision-support prototype. It does not establish fraud, determine borrower intent, or automatically make lending decisions.
+> **Disclaimer:** FraudLensDoc is a decision-support prototype. It does not establish fraud, determine borrower intent, or automatically make lending decisions.
 
 ---
 
@@ -14,14 +16,14 @@ It combines PDF integrity analysis, bank-document provenance checks, document-le
 
 - [Overview](#overview)
 - [The Problem](#the-problem)
-- [How DocTrace Works](#how-doctrace-works)
+- [How FraudLensDoc Works](#how-fraudlensdoc-works)
 - [Key Features](#key-features)
 - [System Architecture](#system-architecture)
 - [Risk Assessment](#risk-assessment)
 - [Reviewer Dashboard](#reviewer-dashboard)
 - [Technology Stack](#technology-stack)
 - [Installation](#installation)
-- [Running DocTrace](#running-doctrace)
+- [Running FraudLensDoc](#running-fraudlensdoc)
 - [Docker](#docker)
 - [Benchmark and Evaluation](#benchmark-and-evaluation)
 - [Project Structure](#project-structure)
@@ -41,7 +43,7 @@ Financial documents such as bank statements and salary slips are commonly used d
 
 Traditional verification approaches may focus on individual document inconsistencies. They can miss repeated editing patterns or relationships between seemingly unrelated applications.
 
-DocTrace Rings approaches this problem through three complementary layers:
+FraudLensDoc approaches this problem through three complementary layers:
 
 1. **Document Integrity Analysis:** Examines PDF structure, metadata, text, fonts, revisions, transaction balances, and payslip consistency.
 2. **Bank Provenance Analysis:** Compares document-generation characteristics against locally available reference profiles.
@@ -64,11 +66,11 @@ Individual document verification does not necessarily reveal coordinated activit
 
 For example, several applications may contain different-looking bank statements but share unusual PDF-generation characteristics, repeated editing patterns, or other suspicious similarities.
 
-DocTrace attempts to identify both document-level anomalies and potential cross-application relationships.
+FraudLensDoc attempts to identify both document-level anomalies and potential cross-application relationships.
 
 ---
 
-## How DocTrace Works
+## How FraudLensDoc Works
 
 ### 1. Document Integrity Analysis
 
@@ -93,7 +95,7 @@ For payslips, it can examine relationships between salary components, deductions
 
 Different banks and document-generation systems may produce PDFs with characteristic metadata and structural patterns.
 
-DocTrace compares available document characteristics against locally maintained reference profiles.
+FraudLensDoc compares available document characteristics against locally maintained reference profiles.
 
 The purpose is to identify possible inconsistencies between a document and its claimed source.
 
@@ -103,7 +105,7 @@ This is a reference-based comparison, not cryptographic proof that a document or
 
 The third layer compares suspicious characteristics across applications.
 
-DocTrace generates a document fingerprint called **Forgery DNA** from selected anomaly and editing characteristics.
+FraudLensDoc generates a document fingerprint called **Forgery DNA** from selected anomaly and editing characteristics.
 
 It then uses MinHash similarity and graph relationships to explore potentially coordinated applications.
 
@@ -163,7 +165,7 @@ A relationship is a lead for human review, not proof of fraudulent coordination.
 
 ## System Architecture
 
-DocTrace Rings uses a modular pipeline that separates document-level analysis from cross-application relationship analysis.
+FraudLensDoc uses a modular pipeline that separates document-level analysis from cross-application relationship analysis.
 
 ### Architecture overview
 
@@ -245,7 +247,7 @@ The codebase is separated into the following areas:
 
 ## Risk Assessment
 
-DocTrace uses a rule-based evidence-scoring system. It does not currently use a fraud classifier trained on a large, independently labelled real-world dataset.
+FraudLensDoc uses a rule-based evidence-scoring system. It does not currently use a fraud classifier trained on a large, independently labelled real-world dataset.
 
 The document risk combiner uses a Noisy-OR calculation to combine evidence strengths.
 
@@ -305,7 +307,7 @@ This calculation increases the combined score when additional evidence is presen
 | Manual Review | A reviewer should investigate the supporting findings. |
 | Hold for Investigation | Pause the workflow while strong document or group-level concerns are investigated. |
 
-DocTrace does not automatically reject borrowers or make credit decisions.
+FraudLensDoc does not automatically reject borrowers or make credit decisions.
 
 Account Aggregator integration is not currently implemented. The prototype only recommends it as a possible verification step.
 
@@ -386,7 +388,7 @@ pip install -r requirements.txt
 
 ---
 
-## Running DocTrace
+## Running FraudLensDoc
 
 ### Start the reviewer dashboard
 
@@ -462,7 +464,7 @@ http://localhost:8501
 
 ## Benchmark and Evaluation
 
-DocTrace includes a synthetic benchmark generator and evaluation workflow.
+FraudLensDoc includes a synthetic benchmark generator and evaluation workflow.
 
 The benchmark is intended to test document integrity detection and cross-application relationship analysis under controlled conditions.
 
@@ -484,7 +486,7 @@ Reported results:
 
 | Method | Edited statements detected | Reconstructed statements detected | Genuine statements falsely flagged |
 | --- | ---: | ---: | ---: |
-| DocTrace | 60/60 | 30/30 | 0/60 |
+| FraudLensDoc | 60/60 | 30/30 | 0/60 |
 | Metadata-only baseline | 40/60 | 30/30 | 0/60 |
 | Balance-only baseline | 40/60 | 0/30 | 0/60 |
 
@@ -593,7 +595,7 @@ The tree above is a high-level representation of the repository. Refer to the ac
 
 Financial documents contain sensitive personal and financial information.
 
-Anyone deploying or evaluating DocTrace should:
+Anyone deploying or evaluating FraudLensDoc should:
 
 - Use synthetic or appropriately authorized documents during development.
 - Restrict access to uploaded documents.
@@ -611,7 +613,7 @@ Organizations deploying the system must independently assess their legal, securi
 
 ## Limitations
 
-DocTrace Rings is an experimental prototype. Its current limitations include:
+FraudLensDoc is an experimental prototype. Its current limitations include:
 
 1. **PDF dependence:** The current workflow is designed around readable PDF documents. Scanned documents may not be supported by all analysis paths.
 2. **Reference coverage:** Bank provenance analysis depends on the availability and quality of local bank reference profiles.
@@ -666,7 +668,7 @@ Please avoid submitting real borrower documents, personal financial information,
 
 ## Team
 
-**DocTrace Rings Contributors**
+**FraudLensDoc Contributors**
 
 - Kankan Kalita
 - Sagar Paul

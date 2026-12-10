@@ -1,4 +1,4 @@
-"""Measure DocTrace Rings on DocTrace-Bench and the simulated application stream.
+"""Measure FraudLensDoc on FraudLensDoc-Bench and the simulated application stream.
 
     python -m bench.evaluate
 
@@ -23,7 +23,7 @@ from doctrace.rings.graph import Application, build_graph, explain, score_cluste
 from doctrace.router import RING_HOLD, route
 
 OUT = Path("bench/out")
-BENCH = "DocTrace-Bench v0.1 (fictional banks, generated, seed 7)"
+BENCH = "FraudLensDoc-Bench v0.1 (fictional banks, generated, seed 7)"
 STREAM = "Simulated application stream (fictional, seed 7)"
 METADATA_ONLY = {"integrity.editor_metadata", "integrity.dates", "provenance.producer",
                  "provenance.creator"}
@@ -85,7 +85,7 @@ def main() -> None:
         lines.append(s)
 
     gen, edt, reb = by_set["genuine"], by_set["edited"], by_set["rebuilt"]
-    out(f"# DocTrace Rings: results\n\nData: {BENCH}. Test split only; the provenance model "
+    out(f"# FraudLensDoc: results\n\nData: {BENCH}. Test split only; the provenance model "
         "was trained on the separate training split.\n")
     out("## Documents\n")
     out("| Measure | Full pipeline | Metadata-only baseline | Running-balance-only baseline |")

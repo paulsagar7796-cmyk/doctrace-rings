@@ -1,4 +1,4 @@
-"""Build DocTrace-Bench: fictional banks, tampered copies and a simulated application stream.
+"""Build FraudLensDoc-Bench: fictional banks, tampered copies and a simulated application stream.
 
     python -m bench.generate --seed 7
 
@@ -158,7 +158,7 @@ def main(seed: int = 7, per_bank: int = 40, stream_genuine: int = 300) -> None:
     counts: dict[str, int] = {}
     for row in manifest:
         counts[row["set"]] = counts.get(row["set"], 0) + 1
-    print(f"DocTrace-Bench (fictional banks) written to {OUT}/ in {time.time() - t0:.0f}s")
+    print(f"FraudLensDoc-Bench (fictional banks) written to {OUT}/ in {time.time() - t0:.0f}s")
     for k, v in counts.items():
         print(f"  {k:16} {v}")
     print(f"  applications     {len(apps)} (simulated stream, {sum(bool(a['ring']) for a in apps)}"

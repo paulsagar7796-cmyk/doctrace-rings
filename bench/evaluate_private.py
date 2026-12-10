@@ -68,7 +68,7 @@ def main() -> None:
                           use_provenance=p.parent.name in model.banks)
             rows.append((set_name, p.parent.name, short_id(p), rep))
 
-    print("DocTrace Rings: full pipeline on the private set (real documents)")
+    print("FraudLensDoc: full pipeline on the private set (real documents)")
     print("=" * 66)
     for set_name in ("genuine", "edited", "rebuilt"):
         rs = [r for r in rows if r[0] == set_name]
