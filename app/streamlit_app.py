@@ -1,4 +1,4 @@
-"""DocTrace Rings reviewer app.
+"""FraudLensDoc reviewer app.
 
     streamlit run app/streamlit_app.py
 
@@ -57,7 +57,7 @@ SAMPLES = {
     "A statement from a forgery ring (looks clean on its own)": ("ring", None),
 }
 
-st.set_page_config(page_title="DocTrace Rings", page_icon="🔎", layout="wide")
+st.set_page_config(page_title="FraudLensDoc", page_icon="🔎", layout="wide")
 
 
 # ---------------------------------------------------------------------------- data
@@ -131,7 +131,7 @@ def render_page(data: bytes, password: str | None, page_no: int, boxes: list) ->
 def show_report(rep: Report, data: bytes, password: str | None, key: str) -> None:
     if rep.score is None:
         return
-    c1, c2, c3, c4 = st.columns([2.2, 1, 1, 1])
+    c1, c2, c3, c4 = st.columns([1.6, 0.8, 1.6, 0.8])
     c1.markdown(f"**Suggested action**<br>{badge(rep.action)}", unsafe_allow_html=True)
     c2.metric("Risk", f"{rep.risk:.2f}")
     c3.metric("Bank", bank_names().get(rep.bank or "", "not recognised"))
@@ -279,7 +279,8 @@ def tab_upload() -> None:
         cols = st.columns(4)
         for col, key in zip(cols, ["hold", "manual_review", "aa_step_up", "continue"],
                             strict=True):
-            col.metric(f"{ICONS[key]} {LABELS[key]}", by_status.count(key))
+            col.markdown(f"{badge(key, False)}<br><b style='font-size:1.6rem'>"
+                         f"{by_status.count(key)}</b>", unsafe_allow_html=True)
     st.dataframe(df, hide_index=True, width="stretch",
                  column_config={"Risk": st.column_config.ProgressColumn(
                      "Risk", min_value=0.0, max_value=1.0, format="%.2f")})
@@ -423,7 +424,9 @@ def tab_queue() -> None:
                      f"{counts.get(LABELS[key], 0)}</b>", unsafe_allow_html=True)
     pick = st.multiselect("Show", list(LABELS.values()), default=list(LABELS.values())[1:])
     st.dataframe(df[df["Suggested action"].isin(pick)].drop(columns="_order"), hide_index=True,
-                 width="stretch", height=520)
+                 width="stretch", height=520,
+                 column_config={"Document risk": st.column_config.ProgressColumn(
+                     "Document risk", min_value=0.0, max_value=1.0, format="%.2f")})
     st.caption("Simulated application stream. Ring membership can raise a clean-looking "
                "application to manual review or hold.")
 
@@ -437,7 +440,7 @@ def tab_results() -> None:
 
 
 # ---------------------------------------------------------------------------- page
-st.title("🔎 DocTrace Rings")
+st.title("🔎 FraudLensDoc")
 st.markdown("Forensics for PDF bank statements and payslips in Indian lending: **is the file "
             "edited, did the claimed bank really make it, and is it part of a ring?** "
             f"Amounts shown Indian-style, e.g. {format_inr(123456)}.")
