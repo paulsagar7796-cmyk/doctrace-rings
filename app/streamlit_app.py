@@ -15,6 +15,8 @@ import json
 import os
 import re
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import networkx as nx
@@ -22,6 +24,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import pymupdf
 import streamlit as st
+from supabase import create_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -60,7 +63,6 @@ from doctrace.security.audit import (  # noqa: E402
     LogChanged,
     checkpoint_for,
 )
-from doctrace.security.auth import Accounts  # noqa: E402
 
 OUT = ROOT / "bench" / "out"
 # Fingerprints of real banks, made by `python -m bench.evaluate_private --save-model`.
@@ -80,6 +82,108 @@ COLOURS = {"continue": "#2e7d32", "aa_step_up": "#b26a00", "manual_review": "#c6
 RISK_BAR = st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f")
 MAX_BATCH = 100  # documents per batch on the Rings page
 ORDER = {"hold": 0, "manual_review": 1, "aa_step_up": 2, "continue": 3}
+# A checked sign-in is trusted this long before Supabase is asked again. Asking on every click
+# made each one wait for three or four round trips. The cost: a reviewer whose account or role
+# is removed keeps access for up to this long.
+VERIFY_EVERY = 300  # seconds
+
+
+def supabase_client():
+    """Create a Supabase client for the current Streamlit session."""
+    return create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_KEY"],
+    )
+
+
+def failed(what: str, exc: Exception) -> None:
+    """Say what failed without the exception text, which can name tables, buckets or addresses.
+    The details go to the server log."""
+    print(f"{what}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    st.error(f"{what}. Try again, or sign in again if it keeps happening.")
+
+
+def site_url() -> str:
+    """Where password-reset links lead: SITE_URL from the app's secrets, else the address this
+    page was opened at. Supabase also needs the address under Authentication, URL Configuration,
+    Redirect URLs."""
+    try:
+        configured = st.secrets.get("SITE_URL")
+    except Exception:  # noqa: BLE001 - no secrets file at all
+        configured = None
+    url = configured or st.context.url or "http://localhost:8501"
+    return url.split("/~/+")[0].split("?")[0].rstrip("/")
+
+
+def clear_supabase_session() -> None:
+    """Clear the current user's authentication state."""
+    for key in (
+        "sb_access_token",
+        "sb_refresh_token",
+        "sb_client",
+        "sb_checked_at",
+        "user",
+        "role",
+    ):
+        st.session_state.pop(key, None)
+
+
+def restore_supabase_session():
+    """Restore and verify the current user's Supabase session."""
+    access = st.session_state.get("sb_access_token")
+    refresh = st.session_state.get("sb_refresh_token")
+
+    if not access or not refresh:
+        return None
+
+    client = st.session_state.get("sb_client")
+    checked = st.session_state.get("sb_checked_at", 0.0)
+    if (client is not None and time.monotonic() - checked < VERIFY_EVERY
+            and st.session_state.get("user") and st.session_state.get("role")):
+        return client
+
+    client = supabase_client()
+
+    try:
+        client.auth.set_session(access, refresh)
+        response = client.auth.get_user()
+        user = response.user
+
+        if user is None:
+            clear_supabase_session()
+            return None
+
+        result = (
+            client.table("profiles")
+            .select("role")
+            .eq("id", user.id)
+            .limit(1)
+            .execute()
+        )
+
+        profiles = result.data or []
+
+        if not profiles or profiles[0]["role"] not in ("lead", "reviewer"):
+            client.auth.sign_out({"scope": "local"})
+            clear_supabase_session()
+            return None
+
+        session = client.auth.get_session()
+
+        if session:
+            st.session_state["sb_access_token"] = session.access_token
+            st.session_state["sb_refresh_token"] = session.refresh_token
+
+        st.session_state["user"] = user.email or user.id
+        st.session_state["role"] = profiles[0]["role"]
+        st.session_state["sb_client"] = client
+        st.session_state["sb_checked_at"] = time.monotonic()
+
+        return client
+
+    except Exception:
+        clear_supabase_session()
+        return None
 SAMPLES = {
     "Genuine statement (Kaveri National Bank)": ("genuine", None),
     "Edited: white box over an amount, new amount typed on top": ("edited", "overlay"),
@@ -91,11 +195,9 @@ SAMPLES = {
 }
 
 st.set_page_config(page_title="FraudLensDoc", page_icon="🔎", layout="wide")
-
-
 @st.cache_resource(show_spinner=False)
 def ensure_demo_data() -> None:
-    """Build the fictional-bank demo data once per server if it's missing (fresh cloud host)."""
+    """Build the fictional-bank demo data once per server if it's missing."""
     if (OUT / "analysis.json").exists():
         return
     from bench import bundle
@@ -318,45 +420,106 @@ def bank_record_panel(rep: Report, key: str) -> Report:
     return rep
 
 
-def decision_panel(rep: Report, key: str, ring: str = "") -> None:
+def decision_panel(rep: Report, key: str, ring: str = "", document_id: str | None = None
+                   ) -> None:
     """Case note, findings download and the reviewer's recorded decision."""
     st.subheader("Finish the case")
     note = case_note(rep, bank_names().get(rep.bank or "", ""), ring)
     c1, c2 = st.columns(2)
-    c1.download_button("Download case note", note, f"{Path(rep.name).stem}_case_note.md",
-                       "text/markdown", key=f"note_{key}", width="stretch")
-    c2.download_button("Download findings (JSON)",
-                       json.dumps(to_record(rep, bank_names()), indent=2, ensure_ascii=False),
-                       f"{Path(rep.name).stem}_findings.json", "application/json",
-                       key=f"json_{key}", width="stretch")
+
+    c1.download_button(
+        "Download case note",
+        note,
+        f"{Path(rep.name).stem}_case_note.md",
+        "text/markdown",
+        key=f"note_{key}",
+        width="stretch",
+    )
+
+    c2.download_button(
+        "Download findings (JSON)",
+        json.dumps(to_record(rep, bank_names()), indent=2, ensure_ascii=False),
+        f"{Path(rep.name).stem}_findings.json",
+        "application/json",
+        key=f"json_{key}",
+        width="stretch",
+    )
+
     with st.form(f"decide_{key}"):
-        choice = st.radio("Your decision", list(LABELS), index=list(LABELS).index(rep.action),
-                          format_func=LABELS.get, horizontal=True)
-        why = st.text_input("Reason (required if you disagree with the suggestion)",
-                            help="Don't enter names or account numbers.")
+        choice = st.radio(
+            "Your decision",
+            list(LABELS),
+            index=list(LABELS).index(rep.action),
+            format_func=LABELS.get,
+            horizontal=True,
+        )
+
+        why = st.text_input(
+            "Reason (required if you disagree with the suggestion)",
+            help="Don't enter names or account numbers.",
+        )
+
         if st.form_submit_button("Record decision", type="primary"):
-            if choice != rep.action and not why.strip():
-                st.error("Add a reason, because this differs from the suggested action.")
+            if (
+                not st.session_state.get("user")
+                or st.session_state.get("role") not in ("lead", "reviewer")
+            ):
+                st.error("Please sign in before recording a decision.")
+
+            elif choice != rep.action and not why.strip():
+                st.error(
+                    "Add a reason, because this differs from the suggested action."
+                )
+
+            elif not document_id:
+                st.error("This report is not linked to a stored document.")
             else:
-                who = st.session_state.get("user", "demo reviewer")
+                who = st.session_state.get("user", "reviewer")
                 sha = rep.parsed.sha256
                 same = (who, sha, rep.action, choice, why.strip())
                 last = st.session_state.get("last_decision")
                 if last and last[0] == same:  # a second click on the same button
                     st.info(f"Already recorded as entry {last[1]} in the decision log.")
+                elif LOG.verify_checkpoint() is False:
+                    st.error("Not recorded. Decisions recorded earlier were removed or "
+                             "changed, so new ones are paused. The Decision log page "
+                             "says what to do.")
                 else:
                     try:
+                        review_client = supabase_client()
+                        review_client.auth.set_session(
+                            st.session_state["sb_access_token"],
+                            st.session_state["sb_refresh_token"],
+                        )
+                        authenticated_user = review_client.auth.get_user().user
+                        if authenticated_user is None:
+                            st.error("Your session has expired. Please sign in again.")
+                            return
+                        review_client.table("document_reviews").insert({
+                            "document_id": document_id,
+                            "reviewer_id": authenticated_user.id,
+                            "file_sha256": sha,
+                            "suggested_action": rep.action,
+                            "final_decision": choice,
+                            "reason": why.strip(),
+                        }).execute()
                         if not LOG.path.exists():  # a new log: nothing to trust yet
                             with contextlib.suppress(FileExistsError, OSError):
                                 LOG.initialize_checkpoint()
                         e = LOG.record(who, sha, rep.action, choice, why.strip())
                     except LogChanged:
-                        st.error("Not recorded. Decisions recorded earlier were removed or "
-                                 "changed, so new ones are paused. The Decision log page "
-                                 "says what to do.")
+                        st.error("Saved to the shared review history, but not to this "
+                                 "server's decision log: decisions recorded earlier were "
+                                 "removed or changed. The Decision log page says what to do.")
+                    except Exception as exc:  # noqa: BLE001 - shown to the reviewer, logged
+                        print(f"Recording a decision failed: {type(exc).__name__}: {exc}",
+                              file=sys.stderr)
+                        st.error("Could not record the decision. Try again, or sign in again "
+                                 "if this keeps happening.")
                     else:
                         st.session_state["last_decision"] = (same, e["n"])
-                        st.success(f"Recorded as entry {e['n']} in the decision log.")
+                        st.success("Decision saved to the shared review history and as entry "
+                                   f"{e['n']} in this server's decision log.")
 
 
 def ring_panel(rep: Report, key: str, details: dict[str, str] | None = None) -> str:
@@ -426,12 +589,14 @@ def ring_panel(rep: Report, key: str, details: dict[str, str] | None = None) -> 
 
 
 def page_upload() -> None:
+    if not st.session_state.get("user") or st.session_state.get("role") not in ("lead", "reviewer"):
+        st.error("Please sign in with an authorized account to check documents.")
+        return
+
     model = load_model()
     st.header("Check documents")
-    st.markdown("Add bank statements or payslips: PDFs, scans or photos. Each gets a suggested "
-                "action and the reasons, boxed on the page. Files are checked in memory by "
-                "the machine running this app and never saved. On a shared demo, use fictional "
-                "documents only.")
+    st.markdown("Upload bank statements or payslips. Original files are retained in secure "
+                "Supabase Storage until an authorized lead deletes them.")
     files = st.file_uploader("Statements and payslips", type=["pdf", "jpg", "jpeg", "png"],
                              accept_multiple_files=True)
     c1, c2 = st.columns(2)
@@ -447,6 +612,81 @@ def page_upload() -> None:
         st.caption("No bank fingerprints on this machine, so that check is skipped.")
     if not files:
         st.info("No file yet. To try it first, open **Sample documents**.")
+        return
+
+    # Persist original documents in the private Supabase Storage bucket.
+    try:
+        storage_client = supabase_client()
+        storage_client.auth.set_session(
+            st.session_state["sb_access_token"],
+            st.session_state["sb_refresh_token"],
+        )
+        authenticated_user = storage_client.auth.get_user().user
+
+        if authenticated_user is None:
+            st.error("Your session has expired. Please sign in again.")
+            return
+
+        stored_documents = st.session_state.setdefault("stored_documents", {})
+        stored_document_ids = st.session_state.setdefault("stored_document_ids", {})
+
+        for uploaded_file in files:
+            data = uploaded_file.getvalue()
+            cache_key = (hashlib.sha256(data).hexdigest(), uploaded_file.name)
+
+            if cache_key not in stored_documents:
+                safe_name = re.sub(
+                    r"[^A-Za-z0-9._-]+",
+                    "_",
+                    Path(uploaded_file.name).name,
+                ).strip("._") or "document"
+
+                object_path = (
+                    f"{authenticated_user.id}/"
+                    f"{uuid.uuid4().hex}_{safe_name}"
+                )
+                content_type = uploaded_file.type or "application/octet-stream"
+
+                storage_client.storage.from_("Fraudlensdoc").upload(
+                    object_path,
+                    data,
+                    file_options={
+                        "content-type": content_type,
+                        "upsert": "false",
+                    },
+                )
+
+                insert_result = (
+                    storage_client.table("documents")
+                    .insert({
+                        "owner_id": authenticated_user.id,
+                        "bucket_id": "Fraudlensdoc",
+                        "object_path": object_path,
+                        "original_filename": uploaded_file.name,
+                        "content_type": content_type,
+                        "size_bytes": len(data),
+                        "sha256": cache_key[0],
+                    })
+                    .select("id")
+                    .single()
+                    .execute()
+                )
+
+                stored_documents[cache_key] = object_path
+                stored_document_ids[cache_key] = insert_result.data["id"]
+
+            elif cache_key not in stored_document_ids:
+                existing = (
+                    storage_client.table("documents")
+                    .select("id")
+                    .eq("object_path", stored_documents[cache_key])
+                    .single()
+                    .execute()
+                )
+                stored_document_ids[cache_key] = existing.data["id"]
+
+    except Exception as exc:
+        failed("Could not save the documents to storage", exc)
         return
 
     passwords = tuple(p.strip() for p in pw_text.split(",") if p.strip())
@@ -508,7 +748,10 @@ def page_upload() -> None:
     with slot:
         show_report(rep, key)
     ring_text = ring_panel(rep, key)
-    decision_panel(rep, key, ring_text)
+    selected_file = files[pick]
+    document_key = (hashlib.sha256(selected_file.getvalue()).hexdigest(), selected_file.name)
+    document_id = st.session_state["stored_document_ids"].get(document_key)
+    decision_panel(rep, key, ring_text, document_id=document_id)
 
 
 def action_counts(count) -> None:
@@ -614,6 +857,10 @@ def page_samples() -> None:
 
 
 def page_rings() -> None:
+    if not st.session_state.get("user") or st.session_state.get("role") not in ("lead", "reviewer"):
+        st.error("Please sign in with an authorized account to access Rings.")
+        return
+
     st.header("Rings")
     mine, simulated = st.tabs(["Upload a batch", "Simulated stream"])
     with mine:
@@ -797,9 +1044,16 @@ def stream_rings() -> None:
                 "agents and employers). Applications are linked by shared **devices**, shared "
                 "**forgery kits** (DNA) and **little-known employers**. Groups are ranked by "
                 f"coordination; groups scoring **{RING_HOLD}+** go on hold.")
-    table = pd.DataFrame([{
-        "Rank": c.cid, "Score": c.score, "Applications": c.size,
-        "Flagged": "🚩" if c.score >= RING_HOLD else "", "Why": explain(c)} for c in clusters[:12]])
+    table = pd.DataFrame([
+        {
+            "Rank": c.cid,
+            "Score": c.score,
+            "Applications": c.size,
+            "Flagged": "FLAGGED" if c.score >= RING_HOLD else "",
+            "Why": explain(c),
+        }
+        for c in clusters[:12]
+    ])
     st.dataframe(table, hide_index=True, width="stretch")
     choice = st.selectbox("Show group", [c.cid for c in clusters[:12]],
                           format_func=lambda i: f"#{i} (score {clusters[i - 1].score:.2f})")
@@ -861,8 +1115,277 @@ def group_figure(c, apps: list[Application]) -> go.Figure:
     return fig
 
 
+
+
+def page_pending_reviews() -> None:
+    """Analyze and review documents already stored in Supabase."""
+    if (
+        not st.session_state.get("user")
+        or st.session_state.get("role") not in ("lead", "reviewer")
+    ):
+        st.error("Please sign in with an authorized account.")
+        return
+
+    st.header("Review Pending Documents")
+    st.caption("Select an existing uploaded document. No duplicate upload is required.")
+
+    try:
+        client = supabase_client()
+        client.auth.set_session(
+            st.session_state["sb_access_token"],
+            st.session_state["sb_refresh_token"],
+        )
+
+        documents = (
+            client.table("documents")
+            .select(
+                "id, bucket_id, object_path, original_filename, "
+                "content_type, sha256, uploaded_at"
+            )
+            .order("uploaded_at", desc=True)
+            .execute()
+        ).data or []
+
+        reviews = (
+            client.table("document_reviews")
+            .select("document_id")
+            .execute()
+        ).data or []
+
+    except Exception as exc:
+        failed("Could not load pending documents", exc)
+        return
+
+    reviewed_ids = {review["document_id"] for review in reviews}
+    pending = [doc for doc in documents if doc["id"] not in reviewed_ids]
+
+    if not pending:
+        st.success("There are no pending documents.")
+        return
+
+    selected_id = st.selectbox(
+        "Select pending document",
+        [doc["id"] for doc in pending],
+        format_func=lambda doc_id: next(
+            f'{doc["original_filename"]} — {doc["uploaded_at"]} — {doc_id[:8]}'
+            for doc in pending if doc["id"] == doc_id
+        ),
+    )
+    selected = next(doc for doc in pending if doc["id"] == selected_id)
+
+    model = load_model()
+    names = bank_names()
+    c1, c2 = st.columns(2)
+    password = c1.text_input("PDF password, if locked", type="password")
+    choice = c2.selectbox(
+        "Bank the applicant says it's from",
+        ["Read it from the document", *names.values()],
+    )
+    claimed = next((key for key, value in names.items() if value == choice), None)
+
+    if st.button("Load and analyze document", type="primary"):
+        try:
+            data = (
+                client.storage
+                .from_(selected["bucket_id"])
+                .download(selected["object_path"])
+            )
+            rep = analyze(
+                data,
+                model,
+                passwords=[password] if password else [],
+                name=selected["original_filename"],
+                bank=claimed,
+            )
+
+            if status(rep) in ("locked", "unreadable", "no_text"):
+                st.warning(
+                    f"{STATUS_LABELS[status(rep)]}. "
+                    + rep.findings[0].message
+                )
+                return
+
+            st.session_state["pending_review_report"] = rep
+            st.session_state["pending_review_document_id"] = selected_id
+
+        except Exception as exc:
+            failed("Could not analyze document", exc)
+            return
+
+    rep = st.session_state.get("pending_review_report")
+    report_id = st.session_state.get("pending_review_document_id")
+
+    if rep is not None and report_id == selected_id:
+        st.divider()
+        rep = bank_record_panel(rep, f"pending_{selected_id}")
+        show_report(rep, f"pending_{selected_id}")
+        ring_panel(rep, f"pending_{selected_id}")
+        decision_panel(
+            rep,
+            f"pending_{selected_id}",
+            document_id=selected_id,
+        )
+def page_library() -> None:
+    """Browse and manage documents retained in Supabase Storage."""
+    if not st.session_state.get("user") or st.session_state.get("role") not in ("lead", "reviewer"):
+        st.error("Please sign in with an authorized account to access the Document Library.")
+        return
+
+    st.header("Document Library")
+    st.caption("Shared documents uploaded by authorized reviewers and leads.")
+
+    try:
+        client = supabase_client()
+        client.auth.set_session(
+            st.session_state["sb_access_token"],
+            st.session_state["sb_refresh_token"],
+        )
+
+        result = (
+            client.table("documents")
+            .select(
+                "id, owner_id, bucket_id, object_path, original_filename, "
+                "content_type, size_bytes, sha256, uploaded_at"
+            )
+            .order("uploaded_at", desc=True)
+            .execute()
+        )
+        documents = result.data or []
+
+    except Exception as exc:
+        failed("Could not load documents", exc)
+        return
+
+    if not documents:
+        st.info("No documents have been uploaded yet.")
+        return
+
+    search = st.text_input("Search by filename")
+    if search.strip():
+        documents = [
+            doc for doc in documents
+            if search.strip().lower() in doc["original_filename"].lower()
+        ]
+
+    st.caption(f"{len(documents)} document(s) found.")
+
+    for doc in documents:
+        with st.container(border=True):
+            st.markdown(f"**{doc['original_filename']}**")
+            col1, col2 = st.columns(2)
+            col1.caption(f"Size: {doc['size_bytes']:,} bytes")
+            col2.caption(f"Uploaded: {doc['uploaded_at']}")
+            st.caption(f"Uploader ID: {doc['owner_id']}")
+
+            download_col, delete_col = st.columns(2)
+
+            with download_col:
+                if st.button("Download original", key=f"download_{doc['id']}"):
+                    try:
+                        file_data = (
+                            client.storage
+                            .from_(doc["bucket_id"])
+                            .download(doc["object_path"])
+                        )
+                        st.download_button(
+                            "Save file",
+                            data=file_data,
+                            file_name=doc["original_filename"],
+                            mime=doc["content_type"] or "application/octet-stream",
+                            key=f"save_{doc['id']}",
+                        )
+                    except Exception as exc:
+                        failed("Download failed", exc)
+
+            if st.session_state.get("role") == "lead":
+                with delete_col:
+                    if st.button(
+                        "Delete document",
+                        key=f"delete_{doc['id']}",
+                        type="secondary",
+                    ):
+                        try:
+                            client.storage.from_(doc["bucket_id"]).remove(
+                                [doc["object_path"]]
+                            )
+                            (
+                                client.table("documents")
+                                .delete()
+                                .eq("id", doc["id"])
+                                .execute()
+                            )
+                            st.success("Document deleted from storage and library.")
+                            st.rerun()
+                        except Exception as exc:
+                            failed("Deletion failed", exc)
+
 def page_queue() -> None:
+    if not st.session_state.get("user") or st.session_state.get("role") not in ("lead", "reviewer"):
+        st.error("Please sign in with an authorized account to access the Review Queue.")
+        return
+
     st.header("Review queue")
+
+    # Shared queue of documents uploaded to Supabase.
+    st.subheader("Uploaded documents")
+
+    try:
+        queue_client = supabase_client()
+        queue_client.auth.set_session(
+            st.session_state["sb_access_token"],
+            st.session_state["sb_refresh_token"],
+        )
+
+        document_result = (
+            queue_client.table("documents")
+            .select("id, original_filename, owner_id, uploaded_at")
+            .order("uploaded_at", desc=True)
+            .execute()
+        )
+
+        review_result = (
+            queue_client.table("document_reviews")
+            .select(
+                "document_id, reviewer_id, final_decision, reason, created_at"
+            )
+            .order("created_at", desc=True)
+            .execute()
+        )
+
+        latest_reviews = {}
+        for review in review_result.data or []:
+            latest_reviews.setdefault(review["document_id"], review)
+
+        queue_rows = []
+        for doc in document_result.data or []:
+            review = latest_reviews.get(doc["id"])
+            queue_rows.append({
+                "Document": doc["original_filename"],
+                "Uploaded": doc["uploaded_at"],
+                "Uploader": doc["owner_id"],
+                "Status": "Reviewed" if review else "Pending review",
+                "Decision": review["final_decision"] if review else "—",
+                "Reviewer": review["reviewer_id"] if review else "—",
+                "Reason": review["reason"] if review else "",
+            })
+
+        if queue_rows:
+            st.caption(
+                f"{len(queue_rows)} uploaded document(s) in the shared queue."
+            )
+            st.dataframe(
+                pd.DataFrame(queue_rows),
+                hide_index=True,
+                width="stretch",
+            )
+        else:
+            st.info("No uploaded documents in the review queue yet.")
+
+    except Exception as exc:
+        failed("Could not load the shared review queue", exc)
+
+    st.divider()
+    st.subheader("Simulated application queue")
     if not demo_ready():
         return
     stream, analysis = load_stream()
@@ -904,6 +1427,10 @@ def page_results() -> None:
 
 
 def page_log() -> None:
+    if not st.session_state.get("user") or st.session_state.get("role") not in ("lead", "reviewer"):
+        st.error("Please sign in with an authorized account to access the Decision Log.")
+        return
+
     st.header("Decision log")
     st.markdown("Each entry is locked to the one before it, so changing an old decision shows. "
                 "A checkpoint kept outside the project folder also shows if the newest entries "
@@ -936,7 +1463,7 @@ def page_log() -> None:
                       else "It catches up with the next decision."))
     if checkpoint is None:
         st.warning("No checkpoint yet, so removing the newest entries wouldn't show.")
-        may_start = not ACCOUNTS.exists() or st.session_state.get("role") == "lead"
+        may_start = st.session_state.get("role") == "lead"
         if may_start and not broken:
             st.caption("Starting a checkpoint trusts the log as it is now, so look through the "
                        "entries first.")
@@ -961,80 +1488,217 @@ def page_log() -> None:
         hide_index=True, width="stretch")
 
 
-def sign_in() -> bool:
-    """True when the visitor may use the app.
+def handle_password_recovery() -> bool:
+    """Handle a Supabase password recovery callback."""
+    code = st.query_params.get("code")
 
-    With no account file the app is an open demo, as on a fresh install or a judge's copy of
-    the repository; adding the first account turns sign-in on. An account file that exists but
-    is empty or damaged keeps the app closed. Someone who can delete the file can reopen the
-    demo, but they could also change the decision log, so that is a limit of running on one
-    computer (docs/LIMITS.md)."""
-    if not ACCOUNTS.exists():
-        st.session_state.pop("user", None)  # signed in before the accounts were removed
-        st.session_state.pop("role", None)
-        return True
-    try:
-        accounts = Accounts.require_provisioned(ACCOUNTS)
-    except (OSError, ValueError):
-        st.session_state.pop("user", None)
-        st.session_state.pop("role", None)
-        st.error("Reviewer access is unavailable. An administrator must provision or repair "
-                 "the account store.")
+    if code and not st.session_state.get("recovery_active"):
+        try:
+            client = supabase_client()
+            response = client.auth.exchange_code_for_session({
+                "auth_code": code,
+            })
+            session = response.session
+
+            if session is None:
+                st.error("Could not establish password recovery session.")
+                return True
+
+            st.session_state["recovery_access_token"] = session.access_token
+            st.session_state["recovery_refresh_token"] = session.refresh_token
+            st.session_state["recovery_active"] = True
+
+        except Exception:
+            st.error("Recovery link is invalid or expired. Request a new one.")
+            return True
+
+    if not st.session_state.get("recovery_active"):
         return False
 
-    user_in_session = st.session_state.get("user")
-    role_in_session = st.session_state.get("role")
-    if (isinstance(user_in_session, str) and isinstance(role_in_session, str)
-            and accounts.users.get(user_in_session, {}).get("role") == role_in_session):
-        return True
-    st.session_state.pop("user", None)
-    st.session_state.pop("role", None)
+    st.title("Reset FraudLensDoc password")
 
-    _, mid, _ = st.columns([1, 1.2, 1])
-    with mid, st.form("sign_in"):
-        st.header("FraudLensDoc")
-        user = st.text_input("Name")
-        password = st.text_input("Password", type="password")
-        code = st.text_input("6-digit code from your authenticator app", max_chars=6)
-        if st.form_submit_button("Sign in", type="primary", width="stretch"):
-            try:
-                role = accounts.sign_in(user.strip(), password, code)
-            except (OSError, ValueError):
-                st.session_state.pop("user", None)
-                st.session_state.pop("role", None)
-                st.error("Reviewer access is unavailable. Contact an administrator.")
-                return False
-            if role:
-                st.session_state.update(user=user.strip(), role=role)
+    try:
+        client = supabase_client()
+        client.auth.set_session(
+            st.session_state["recovery_access_token"],
+            st.session_state["recovery_refresh_token"],
+        )
+
+        with st.form("complete_password_reset"):
+            new_password = st.text_input("New password", type="password")
+            confirm_password = st.text_input(
+                "Confirm new password",
+                type="password",
+            )
+            submitted = st.form_submit_button("Update password")
+
+        if submitted:
+            if len(new_password) < 10:
+                st.error("Password must contain at least 10 characters.")
+            elif new_password != confirm_password:
+                st.error("Passwords do not match.")
+            else:
+                client.auth.update_user({"password": new_password})
+                client.auth.sign_out()
+
+                for key in (
+                    "recovery_access_token",
+                    "recovery_refresh_token",
+                    "recovery_active",
+                ):
+                    st.session_state.pop(key, None)
+
+                st.query_params.clear()
+                st.success("Password updated. Please sign in again.")
                 st.rerun()
-            st.error("Those details don't match, or the code was already used. After five tries "
-                     "the account locks for five minutes.")
+
+        return True
+
+    except Exception:
+        st.error("Password recovery session expired. Request a new link.")
+        return True
+
+
+
+
+def sign_in() -> bool:
+    """Restore an existing session or show the Supabase login form."""
+    if restore_supabase_session() is not None:
+        return True
+
+    with st.sidebar:
+        st.markdown("### Sign in to FraudLensDoc")
+
+        with st.form("supabase_sign_in"):
+            email = st.text_input("Email")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button(
+                "Sign in",
+                type="primary",
+                width="stretch",
+            )
+        with st.form("forgot_password"):
+            st.caption("Forgot your password?")
+            reset_email = st.text_input("Email for password recovery")
+            reset_submitted = st.form_submit_button("Send reset link")
+
+        if reset_submitted:
+            try:
+                client = supabase_client()
+                client.auth.reset_password_for_email(
+                    reset_email.strip(),
+                    options={"redirect_to": site_url()},
+                )
+                st.success("If the account exists, a recovery email will be sent.")
+            except Exception as exc:  # noqa: BLE001 - the same answer either way
+                print(f"Password reset: {type(exc).__name__}: {exc}", file=sys.stderr)
+                st.success("If the account exists, a recovery email will be sent.")
+
+        if submitted:
+            try:
+                client = supabase_client()
+                response = client.auth.sign_in_with_password({
+                    "email": email.strip(),
+                    "password": password,
+                })
+
+                session = response.session
+                user = response.user
+
+                if session is None or user is None:
+                    st.error("Sign-in failed.")
+                    return False
+
+                result = (
+                    client.table("profiles")
+                    .select("role")
+                    .eq("id", user.id)
+                    .limit(1)
+                    .execute()
+                )
+
+                profiles = result.data or []
+
+                if not profiles or profiles[0]["role"] not in ("lead", "reviewer"):
+                    client.auth.sign_out({"scope": "local"})
+                    st.error("Your account has no authorized FraudLensDoc role.")
+                    return False
+
+                st.session_state.update({
+                    "sb_access_token": session.access_token,
+                    "sb_refresh_token": session.refresh_token,
+                    "sb_client": client,
+                    "sb_checked_at": time.monotonic(),  # just checked
+                    "user": user.email or user.id,
+                    "role": profiles[0]["role"],
+                })
+
+                st.rerun()
+
+            except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "code", None) == "invalid_credentials":
+                    st.error("That email and password don't match.")
+                else:
+                    failed("Sign-in failed", exc)
+
     return False
 
 
-def sidebar() -> None:
-    with st.sidebar:
-        st.markdown("### FraudLensDoc")
-        st.caption("Was the file edited? Did the bank really make it? Is it part of a ring?")
-        if st.session_state.get("user"):
-            st.caption(f"Signed in as {st.session_state['user']} ({st.session_state['role']})")
-            if st.button("Sign out"):
-                st.session_state.clear()
-                st.rerun()
-        elif not ACCOUNTS.exists():
-            st.caption("Open demo: sign-in turns on when the first reviewer account is added.")
+
 
 
 # ---------------------------------------------------------------------------- page
-if sign_in():
-    pages = [st.Page(page_upload, title="Check documents", icon=":material/upload_file:",
-                     default=True),
-             st.Page(page_challenge, title="Live challenge", icon=":material/edit_document:"),
-             st.Page(page_samples, title="Sample documents", icon=":material/folder_open:"),
-             st.Page(page_rings, title="Rings", icon=":material/hub:"),
-             st.Page(page_queue, title="Review queue", icon=":material/checklist:"),
-             st.Page(page_log, title="Decision log", icon=":material/verified_user:"),
-             st.Page(page_results, title="Measured results", icon=":material/monitoring:")]
-    nav = st.navigation(pages)
-    sidebar()
-    nav.run()
+
+if handle_password_recovery():
+    st.stop()
+
+authenticated = sign_in()
+
+public_pages = [
+    st.Page(page_challenge, title="Live challenge",
+            icon=":material/edit_document:"),
+    st.Page(page_samples, title="Sample documents",
+            icon=":material/folder_open:"),
+    st.Page(page_results, title="Measured results",
+            icon=":material/monitoring:"),
+]
+
+private_pages = [
+    st.Page(page_pending_reviews, title="Review pending documents",
+            icon=":material/rate_review:"),
+    st.Page(page_upload, title="Check documents",
+            icon=":material/upload_file:", default=True),
+    st.Page(page_rings, title="Rings",
+            icon=":material/hub:"),
+    st.Page(page_library, title="Document Library",
+            icon=":material/folder_managed:"),
+    st.Page(page_queue, title="Review queue",
+            icon=":material/checklist:"),
+    st.Page(page_log, title="Decision log",
+            icon=":material/verified_user:"),
+]
+
+pages = private_pages + public_pages if authenticated else public_pages
+
+nav = st.navigation(pages)
+
+with st.sidebar:
+    st.markdown("### FraudLensDoc")
+    st.caption("Was the file edited? Did the bank really make it? Is it part of a ring?")
+
+    if authenticated:
+        st.caption(
+            f"Signed in as {st.session_state['user']} "
+            f"({st.session_state['role']})"
+        )
+
+        if st.button("Sign out"):
+            try:
+                supabase_client().auth.sign_out({"scope": "local"})
+            except Exception:
+                pass
+
+            clear_supabase_session()
+            st.rerun()
+
+nav.run()
