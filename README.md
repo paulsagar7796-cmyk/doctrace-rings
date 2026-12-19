@@ -8,6 +8,8 @@ FraudLensDoc is an open-source prototype designed to help lending institutions i
 
 It combines PDF integrity analysis, bank-document provenance checks, document-level evidence scoring, and cross-application similarity analysis into one reviewer-oriented workflow.
 
+This branch (`main`) runs offline: documents are checked in memory on the computer running it, and the checks make no network calls.
+
 > **Disclaimer:** FraudLensDoc is a decision-support prototype. It does not establish fraud, determine borrower intent, or automatically make lending decisions.
 
 ---
@@ -15,6 +17,8 @@ It combines PDF integrity analysis, bank-document provenance checks, document-le
 ## Live site
 
 [Open the deployed website](https://fraudlensdoc2026.streamlit.app/)
+
+Use fictional documents only. The hosted copy runs the `supabase-auth-deployment` branch, which adds online sign-in and keeps signed-in reviewers' uploads in Supabase storage. The Live challenge, Sample documents and Measured results pages are open to everyone.
 
 ## Table of Contents
 
@@ -187,7 +191,7 @@ A file that was only re-saved by another program carries no Forgery DNA. Before 
 - **Batch upload for rings:** upload up to 100 applications, with an optional CSV of their agents, employers and devices, and see which are connected. A ready-made fictional batch is included.
 - **Live challenge:** take a genuine fictional statement, edit it any way you like, and see what is caught.
 - Case notes in which every piece of evidence cites its finding.
-- Sign-in with a password and an authenticator code.
+- Sign-in with a password and an authenticator code. With no reviewer accounts on the computer, the app opens as a demo without sign-in; adding the first account turns sign-in on. An account file that exists but is empty or damaged keeps the app closed.
 - A decision log that shows if an old entry was changed, as long as a later one is still there. A checkpoint kept outside the project folder also shows if the newest entries were removed or the whole log was rebuilt, and new decisions pause until a lead looks into it. Both files are on the same computer, so someone who can change both could still hide a change.
 - An HTTP API for lenders' own systems.
 
@@ -280,8 +284,9 @@ The codebase is separated into the following areas:
 - `src/doctrace/security/` — Sign-in and the decision log.
 - `api/` — HTTP API.
 - `docs/LIMITS.md` — What can't be done, with evidence.
-- `bench/` — Synthetic data generation and evaluation.
+- `bench/` — Synthetic data generation and evaluation. `bench/demo_data.zip` is a prebuilt copy of the fictional demo data, made by `bench/bundle.py`.
 - `tests/` — Automated tests.
+- `.github/workflows/ci.yml` — Tests and lint on Linux, Windows and macOS, plus a Docker build.
 - `LICENSE` — MIT licence governing the project's distribution.
 
 ---
@@ -360,17 +365,17 @@ The comparison with Account Aggregator data is built and tested with simulated r
 
 ## Reviewer Dashboard
 
-The reviewer interface is built using Streamlit.
+The reviewer interface is built using Streamlit. Its pages:
 
-It is intended to provide a single place to:
-
-- Upload financial documents.
-- Inspect document analysis results.
-- Review integrity findings.
-- Examine financial consistency checks.
-- View risk assessment results.
-- Explore relationships between applications.
-- Investigate supporting evidence.
+| Page | What it does |
+| --- | --- |
+| Check documents | Upload statements and payslips (PDFs, scans or photos). Each gets a suggested action, the reasons, and boxes around the evidence on the page. |
+| Live challenge | Download a genuine fictional statement, edit it any way you like, upload it and see what is caught. |
+| Sample documents | Fictional benchmark documents with the answer key shown: genuine, three kinds of edit, a rebuilt fake, an edited payslip and a clean-looking ring member. |
+| Rings | Upload a batch of applications, or explore the simulated stream, and see which ones are connected. |
+| Review queue | The simulated stream sorted by suggested action, with each application's main reason. |
+| Decision log | Every reviewer decision, locked to the one before it, with the checkpoint's status. |
+| Measured results | The benchmark tables, as `bench.evaluate` wrote them. |
 
 The dashboard is designed to support human investigation rather than replace it.
 
@@ -438,7 +443,7 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-The second command installs the `doctrace` package itself. The benchmark scripts, the API and `python -m doctrace.security.auth` need it. Clean installs of both commands were tested on Python 3.11 (macOS); `ruff check .` and `pytest` pass afterwards.
+The second command installs the `doctrace` package itself. The benchmark scripts, the API and `python -m doctrace.security.auth` need it. On every push, GitHub Actions installs both on Linux, Windows and macOS (Python 3.11), runs `ruff check .` and `pytest`, and builds the Docker image.
 
 ---
 
@@ -723,6 +728,7 @@ doctrace-rings/
 │   ├── learn.py
 │   ├── batch.py         ready-made batch for the Rings page
 │   ├── heldout.py       held-out editor test
+│   ├── bundle.py        builds demo_data.zip, the prebuilt demo data
 │   ├── banks.py, people.py, tamper.py
 │   ├── evaluate_private.py   private data only; prints counts and check names
 │   ├── config.toml
@@ -774,7 +780,8 @@ FraudLensDoc is an experimental prototype. Its current limitations include:
 5. **Human verification:** Similarity and graph connections require investigation before conclusions are drawn.
 6. **Dataset size:** The real-document evaluation is small and cannot establish broad generalization.
 7. **External verification:** The Account Aggregator comparison is tested with simulated replies only.
-8. **Production readiness:** The prototype requires further security, performance, and operational validation before production deployment.
+8. **Local records:** Sign-in, the decision log and its checkpoint are kept on the computer that runs the app. Someone who can change files there could rewrite the log and its checkpoint together. [docs/LIMITS.md](docs/LIMITS.md), section 7, explains what is protected and what isn't.
+9. **Production readiness:** The prototype requires further security, performance, and operational validation before production deployment.
 
 ---
 
@@ -792,6 +799,8 @@ Potential future development areas include:
 - Larger independently labelled evaluation datasets.
 - Better false-positive analysis.
 - Live Account Aggregator data through a regulated partner.
+- The held-out editor test: someone outside the team edits the prepared originals with six editors the developers never used.
+- Signed decision-log checkpoints kept on a separate system that reviewers can't change.
 
 The roadmap is subject to evaluation results and implementation priorities.
 
@@ -821,7 +830,7 @@ Please avoid submitting real borrower documents, personal financial information,
 
 **FraudLensDoc Contributors**
 
-- Kankan Kalita
+- Kankan Kalita (team lead)
 - Sagar Paul
 - Sakib Ashraf
 - Parash Agarwala
